@@ -180,10 +180,24 @@ class MainWindow(QMainWindow):
         self._cp_hint.setWordWrap(True)
         cl.addWidget(self._cp_hint)
 
+        question_box = QFrame()
+        question_box.setObjectName("QuestionBox")
+        qbl = QVBoxLayout(question_box)
+        qbl.setContentsMargins(10, 8, 10, 10)
+        qbl.setSpacing(6)
+
+        self._question_lbl = QLabel(tr("gui.question_label"))
+        self._question_lbl.setObjectName("QuestionLabel")
+        qbl.addWidget(self._question_lbl)
+
         self._question_input = QLineEdit()
+        self._question_input.setObjectName("QuestionInput")
+        self._question_input.setClearButtonEnabled(True)
         self._question_input.setPlaceholderText(tr("gui.question_placeholder"))
         self._question_input.returnPressed.connect(self.start_triage)
-        cl.addWidget(self._question_input)
+        qbl.addWidget(self._question_input)
+
+        cl.addWidget(question_box)
 
         # Optional on-demand .pacnew diff selector (shown only when .pacnew files exist)
         self._pacnew_row = QWidget()
@@ -282,6 +296,7 @@ class MainWindow(QMainWindow):
             self._agy_badge_text(),
         )
         self._cp_hint.setText(tr("gui.copilot_hint"))
+        self._question_lbl.setText(tr("gui.question_label"))
         self._question_input.setPlaceholderText(tr("gui.question_placeholder"))
         self._pacnew_lbl.setText(tr("gui.pacnew_attach"))
         if self._pacnew_combo.count() > 0:

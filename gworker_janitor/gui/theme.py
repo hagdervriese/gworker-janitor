@@ -48,6 +48,9 @@ def build_minimal_stylesheet(dark: bool) -> str:
     subtle_bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(0, 0, 0, 0.02)"
     hover_bg = "rgba(255, 255, 255, 0.07)" if dark else "rgba(0, 0, 0, 0.05)"
     active_border = "rgba(23, 147, 209, 0.55)" if dark else "rgba(23, 147, 209, 0.45)"
+    question_bg = "rgba(23, 147, 209, 0.12)" if dark else "rgba(23, 147, 209, 0.07)"
+    question_border = "rgba(23, 147, 209, 0.48)" if dark else "rgba(23, 147, 209, 0.38)"
+    question_focus = "#29a8e8" if dark else "#1793d1"
     return f"""
     QFrame#HealthCard, QFrame#CopilotPanel {{
         background-color: palette(base);
@@ -58,6 +61,25 @@ def build_minimal_stylesheet(dark: bool) -> str:
         background-color: palette(base);
         border: 1px solid {border};
         border-radius: 10px;
+    }}
+    QFrame#QuestionBox {{
+        background-color: {question_bg};
+        border: 1px solid {question_border};
+        border-radius: 8px;
+    }}
+    QLabel#QuestionLabel {{
+        font-size: 12px;
+        font-weight: 600;
+    }}
+    QLineEdit#QuestionInput {{
+        background-color: palette(base);
+        border: 1.5px solid {question_border};
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 13px;
+    }}
+    QLineEdit#QuestionInput:focus {{
+        border: 2px solid {question_focus};
     }}
     QFrame#CheckRow {{
         background-color: {subtle_bg};
