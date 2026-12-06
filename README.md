@@ -57,7 +57,7 @@ Optional `systemd --user` oneshot timer (`off` / `daily` / `weekly`, **zero idle
 Download `gworker-janitor-<version>-x86_64.AppImage` from GitHub Releases or install directly with `appima`:
 
 ```bash
-~/Apps/appima.AppImage install https://github.com/<owner>/gworker-janitor
+~/Apps/appima.AppImage install https://github.com/hagdervriese/gworker-janitor
 ```
 
 ### From Source (CLI requires Python 3.11+ stdlib only; GUI uses PySide6)

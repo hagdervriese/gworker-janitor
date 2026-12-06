@@ -44,7 +44,7 @@ _INTERVENTION_RE = re.compile(
 def default_http_get(url: str, timeout: float = 6.0) -> str:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "gworker-janitor/0.1 (+https://github.com/gworker)"},
+        headers={"User-Agent": "gworker-janitor/0.1 (+https://github.com/hagdervriese/gworker-janitor)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         return resp.read().decode("utf-8", errors="replace")

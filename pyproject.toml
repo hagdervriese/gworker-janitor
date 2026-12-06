@@ -10,8 +10,13 @@ readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"
 authors = [
-    { name = "gWorker Contributors" },
+    { name = "hagdervriese" },
 ]
+
+[project.urls]
+Homepage = "https://github.com/hagdervriese/gworker-janitor"
+Repository = "https://github.com/hagdervriese/gworker-janitor"
+Issues = "https://github.com/hagdervriese/gworker-janitor/issues"
 keywords = ["arch-linux", "btrfs", "snapper", "health-check", "kde", "pyside6", "antigravity", "gworker"]
 classifiers = [
     "Development Status :: 4 - Beta",
