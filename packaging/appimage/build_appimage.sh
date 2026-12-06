@@ -108,10 +108,12 @@ else
     chmod +x "${APPIMAGETOOL}"
 fi
 
-# 6. Build AppImage & generate SHA256SUMS (appima-compatible)
+# 6. Build AppImage into a temp path and atomically replace destination (avoids ETXTBSY if open)
 export ARCH="${ARCH}"
 export APPIMAGE_EXTRACT_AND_RUN=1
-"${APPIMAGETOOL}" "${APPDIR}" "${OUT_DIR}/${APPIMAGE_NAME}"
+TMP_APPIMAGE="${WORK_DIR}/${APPIMAGE_NAME}"
+"${APPIMAGETOOL}" "${APPDIR}" "${TMP_APPIMAGE}"
+mv -f "${TMP_APPIMAGE}" "${OUT_DIR}/${APPIMAGE_NAME}"
 
 (
     cd "${OUT_DIR}"
