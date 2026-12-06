@@ -46,6 +46,8 @@ def build_minimal_stylesheet(dark: bool) -> str:
     """Minimal QSS that preserves native Breeze Light/Dark widgets and adds clean card framing."""
     border = "rgba(255, 255, 255, 0.10)" if dark else "rgba(0, 0, 0, 0.10)"
     subtle_bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(0, 0, 0, 0.02)"
+    hover_bg = "rgba(255, 255, 255, 0.07)" if dark else "rgba(0, 0, 0, 0.05)"
+    active_border = "rgba(23, 147, 209, 0.55)" if dark else "rgba(23, 147, 209, 0.45)"
     return f"""
     QFrame#HealthCard, QFrame#CopilotPanel {{
         background-color: palette(base);
@@ -59,7 +61,15 @@ def build_minimal_stylesheet(dark: bool) -> str:
     }}
     QFrame#CheckRow {{
         background-color: {subtle_bg};
+        border: 1px solid transparent;
         border-radius: 6px;
+    }}
+    QFrame#CheckRow:hover {{
+        background-color: {hover_bg};
+    }}
+    QFrame#CheckRow[expanded="true"] {{
+        background-color: {hover_bg};
+        border: 1px solid {active_border};
     }}
     QLabel#CardTitle {{
         font-size: 14px;

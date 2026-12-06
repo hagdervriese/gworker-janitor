@@ -115,6 +115,8 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.review_fixes": "Review Fixes ({count})",
         "gui.details_show": "Details",
         "gui.details_hide": "Hide",
+        "gui.click_for_details": "Click to expand details",
+        "gui.no_extra_details": "No additional details for this check.",
         # GUI Co-Pilot Panel
         "gui.copilot_title": "Janitor Co-Pilot (agy)",
         "gui.agy_ready": "agy ready",
@@ -248,6 +250,8 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.review_fixes": "Fixes prüfen ({count})",
         "gui.details_show": "Details",
         "gui.details_hide": "Ausblenden",
+        "gui.click_for_details": "Klicken für Details",
+        "gui.no_extra_details": "Keine weiteren Details für diese Prüfung.",
         # GUI Co-Pilot Panel
         "gui.copilot_title": "Janitor Co-Pilot (agy)",
         "gui.agy_ready": "agy bereit",

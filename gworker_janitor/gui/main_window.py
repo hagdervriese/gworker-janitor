@@ -33,7 +33,7 @@ from gworker_janitor.ai.agy_client import (
 from gworker_janitor.core.config import JanitorConfig, load_config, save_config
 from gworker_janitor.core.i18n import set_language, tr, tr_severity
 from gworker_janitor.core.models import HealthReport, RemediationAction, Severity
-from gworker_janitor.gui.widgets import HealthCard, RemediationDialog, StatusPill
+from gworker_janitor.gui.widgets import CheckRowWidget, HealthCard, RemediationDialog, StatusPill
 from gworker_janitor.gui.workers import ExecutionWorker, ScanWorker, TriageWorker
 from gworker_janitor.service.executor import ExecutionResult
 from gworker_janitor.service.watcher import disable_watcher, enable_watcher, get_watcher_status
@@ -52,6 +52,7 @@ class MainWindow(QMainWindow):
 
         self._report: HealthReport | None = None
         self._triage: TriageResult | None = None
+        self._expanded_row: CheckRowWidget | None = None
         self._agy_status = detect_agy(custom_binary=self._config.agy_binary)
 
         self._scan_worker: ScanWorker | None = None
@@ -332,6 +333,7 @@ class MainWindow(QMainWindow):
             )
         )
 
+        self._expanded_row = None
         while self._cards_layout.count():
             item = self._cards_layout.takeAt(0)
             w = item.widget()
@@ -339,8 +341,22 @@ class MainWindow(QMainWindow):
                 w.deleteLater()
 
         for cat in report.categories:
-            self._cards_layout.addWidget(HealthCard(cat))
+            card = HealthCard(cat)
+            card.row_clicked.connect(self._on_check_row_clicked)
+            self._cards_layout.addWidget(card)
         self._cards_layout.addStretch(1)
+
+    def _on_check_row_clicked(self, row: CheckRowWidget) -> None:
+        """Accordion toggle: clicking an open entry closes it; clicking another switches cleanly."""
+        if self._expanded_row is row:
+            row.set_expanded(False)
+            self._expanded_row = None
+            return
+
+        if self._expanded_row is not None:
+            self._expanded_row.set_expanded(False)
+        row.set_expanded(True)
+        self._expanded_row = row
 
     def _on_scan_finished(self, report: HealthReport) -> None:
         self._report = report

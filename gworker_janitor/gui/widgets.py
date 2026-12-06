@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -13,7 +14,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -43,19 +43,108 @@ class StatusPill(QLabel):
         )
 
 
+class CheckRowWidget(QFrame):
+    """Clickable accordion check entry: click to toggle details, click another to switch."""
+
+    clicked = Signal(object)  # emits self
+
+    def __init__(self, check: CheckResult, dark: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.check = check
+        self._expanded = False
+        self.setObjectName("CheckRow")
+        self.setProperty("expanded", False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tr("gui.click_for_details"))
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setSpacing(3)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+
+        dot = QLabel("●")
+        dot.setStyleSheet(f"color: {severity_dot_color(check.severity, dark)}; font-size: 11px;")
+        dot.setFixedWidth(12)
+        top.addWidget(dot)
+
+        name = QLabel(f"<b>{tr_check(check.id, check.title)}</b>")
+        name.setWordWrap(True)
+        top.addWidget(name, 1)
+
+        self._chevron = QLabel("▸")
+        self._chevron.setObjectName("MutedLabel")
+        self._chevron.setFixedWidth(12)
+        self._chevron.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self._chevron)
+
+        outer.addLayout(top)
+
+        summary = QLabel(tr_check_summary(check))
+        summary.setWordWrap(True)
+        summary.setContentsMargins(18, 0, 0, 0)
+        outer.addWidget(summary)
+
+        # Collapsible per-check details box (selectable text; clicks inside do not collapse)
+        self._details_box = QPlainTextEdit()
+        self._details_box.setObjectName("CommandPreview")
+        self._details_box.setReadOnly(True)
+        self._details_box.setMaximumHeight(180)
+        self._details_box.setCursor(Qt.CursorShape.IBeamCursor)
+        self._details_box.setVisible(False)
+        if check.details:
+            self._details_box.setPlainText(
+                json.dumps(check.details, indent=2, ensure_ascii=False)
+            )
+        else:
+            self._details_box.setPlainText(tr("gui.no_extra_details"))
+        outer.addWidget(self._details_box)
+
+    @property
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, expanded: bool) -> None:
+        if self._expanded == expanded:
+            return
+        self._expanded = expanded
+        self._details_box.setVisible(expanded)
+        self._chevron.setText("▾" if expanded else "▸")
+        self.setProperty("expanded", expanded)
+        # Refresh QSS border/background for [expanded="true"] property
+        style = self.style()
+        if style is not None:
+            style.unpolish(self)
+            style.polish(self)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            # Ignore clicks inside the text box so users can select/copy details freely
+            if not (self._details_box.isVisible() and self._details_box.geometry().contains(event.position().toPoint())):
+                self.clicked.emit(self)
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+
 class HealthCard(QFrame):
     """Minimalist health card designed to read cleanly inside the 1/3 results overview pane."""
+
+    row_clicked = Signal(object)  # forwards CheckRowWidget
 
     def __init__(self, category: CategorySummary, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("HealthCard")
         self._category = category
+        self.rows: list[CheckRowWidget] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(6)
 
-        # Header row
+        # Clean header row (no separate Details button — click any entry directly)
         header = QHBoxLayout()
         header.setSpacing(6)
         title = QLabel(tr_category(category.id, category.title))
@@ -63,66 +152,16 @@ class HealthCard(QFrame):
         title.setWordWrap(True)
         header.addWidget(title, 1)
 
-        self._details_btn = QPushButton(tr("gui.details_show"))
-        self._details_btn.setFlat(True)
-        self._details_btn.setCheckable(True)
-        self._details_btn.toggled.connect(self._toggle_details)
-        header.addWidget(self._details_btn)
-
         header.addWidget(StatusPill(category.severity))
         root.addLayout(header)
 
-        # Compact two-line check rows optimized for 1/3-width overview column
+        # Clickable per-check accordion rows
         dark = is_dark_palette()
         for chk in category.checks:
-            root.addWidget(self._build_check_row(chk, dark))
-
-        # Collapsible JSON/metadata preview
-        self._details_box = QPlainTextEdit()
-        self._details_box.setObjectName("CommandPreview")
-        self._details_box.setReadOnly(True)
-        self._details_box.setMaximumHeight(160)
-        self._details_box.setVisible(False)
-        self._details_box.setPlainText(
-            json.dumps(
-                {c.id: c.details for c in category.checks if c.details},
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-        root.addWidget(self._details_box)
-
-    def _build_check_row(self, chk: CheckResult, dark: bool) -> QFrame:
-        row = QFrame()
-        row.setObjectName("CheckRow")
-        outer = QVBoxLayout(row)
-        outer.setContentsMargins(8, 5, 8, 5)
-        outer.setSpacing(2)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(6)
-
-        dot = QLabel("●")
-        dot.setStyleSheet(f"color: {severity_dot_color(chk.severity, dark)}; font-size: 11px;")
-        dot.setFixedWidth(12)
-        top.addWidget(dot)
-
-        name = QLabel(f"<b>{tr_check(chk.id, chk.title)}</b>")
-        name.setWordWrap(True)
-        top.addWidget(name, 1)
-        outer.addLayout(top)
-
-        summary = QLabel(tr_check_summary(chk))
-        summary.setWordWrap(True)
-        summary.setContentsMargins(18, 0, 0, 0)
-        outer.addWidget(summary)
-
-        return row
-
-    def _toggle_details(self, checked: bool) -> None:
-        self._details_box.setVisible(checked)
-        self._details_btn.setText(tr("gui.details_hide") if checked else tr("gui.details_show"))
+            row = CheckRowWidget(chk, dark, self)
+            row.clicked.connect(self.row_clicked.emit)
+            self.rows.append(row)
+            root.addWidget(row)
 
 
 class RemediationDialog(QDialog):
