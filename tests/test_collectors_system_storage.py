@@ -1,0 +1,146 @@
+"""Mocked unit tests for System & Logs and Storage/Btrfs/Snapper collectors."""
+
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from gworker_janitor.collectors.storage import (
+    collect_btrfs_usage,
+    collect_disk_usage,
+    collect_docker_storage,
+    collect_journal_disk_usage,
+    collect_snapper_status,
+    parse_snapper_list,
+)
+from gworker_janitor.collectors.system import (
+    collect_failed_units,
+    collect_journal_errors,
+)
+from gworker_janitor.core.command import CommandResult
+from gworker_janitor.core.config import JanitorConfig
+from gworker_janitor.core.models import Severity
+
+
+def _mock_runner(mapping: dict[tuple[str, ...], CommandResult]):
+    def _run(args, *, timeout=8.0, env_extra=None):
+        key = tuple(args)
+        if key in mapping:
+            return mapping[key]
+        return CommandResult(list(args), 1, "", f"unmocked: {args}")
+
+    return _run
+
+
+BTRFS_SAMPLE = """Overall:
+    Device size:                 100.00GiB
+    Device allocated:             12.02GiB
+    Device unallocated:           87.98GiB
+    Used:                          8.51GiB
+    Free (estimated):             89.94GiB      (min: 45.95GiB)
+
+Data,single: Size:10.01GiB, Used:8.04GiB (80.39%)
+Metadata,DUP: Size:1.00GiB, Used:238.23MiB (23.27%)
+"""
+
+SNAPPER_SAMPLE = """# | Type   | Pre # | Date                     | User | Cleanup  | Description
+--+--------+-------+--------------------------+------+----------+------------------------
+0 | single |       |                          | root |          | current
+1 | pre    |       | Sun Dec  6 10:39:43 2026 | root | number   | pacman -Syu
+2 | post   |     1 | Sun Dec  6 10:39:44 2026 | root | number   | google-chrome
+3 | single |       | Sun Dec  6 10:54:18 2026 | root | timeline | timeline
+"""
+
+
+class TestSystemAndStorageCollectors(unittest.TestCase):
+    def test_failed_units_green_and_red(self) -> None:
+        cmd_sys = ("systemctl", "--failed", "--no-legend", "--plain", "--no-pager")
+        cmd_usr = ("systemctl", "--user", "--failed", "--no-legend", "--plain", "--no-pager")
+
+        runner_ok = _mock_runner(
+            {
+                cmd_sys: CommandResult(list(cmd_sys), 0, "", ""),
+                cmd_usr: CommandResult(list(cmd_usr), 0, "", ""),
+            }
+        )
+        self.assertEqual(collect_failed_units(runner_ok).severity, Severity.GREEN)
+
+        runner_bad = _mock_runner(
+            {
+                cmd_sys: CommandResult(
+                    list(cmd_sys), 0, "foo.service loaded failed failed Foo Daemon\n", ""
+                ),
+                cmd_usr: CommandResult(list(cmd_usr), 0, "", ""),
+            }
+        )
+        res = collect_failed_units(runner_bad)
+        self.assertEqual(res.severity, Severity.RED)
+        self.assertIn("foo.service", res.summary)
+
+    def test_journal_errors_deduplication(self) -> None:
+        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "short-iso", "-n", "500")
+        out = (
+            "2026-12-06T13:49:11+0100 Workstation kernel: amdgpu: Unsupported format RA24\n"
+            "2026-12-06T13:49:12+0100 Workstation kernel: amdgpu: Unsupported format RA24\n"
+            "2026-12-06T13:49:15+0100 Workstation foo[1234]: Disk timeout\n"
+            "2026-12-06T13:49:16+0100 Workstation foo[5678]: Disk timeout\n"
+        )
+        runner = _mock_runner({cmd: CommandResult(list(cmd), 0, out, "")})
+        res = collect_journal_errors(runner)
+        self.assertEqual(res.severity, Severity.YELLOW)
+        self.assertEqual(res.details["total_lines"], 4)
+        self.assertEqual(res.details["unique_count"], 2)
+
+    def test_disk_usage_thresholds(self) -> None:
+        def fake_statvfs(path: str):
+            # 100 GiB total, 92 GiB used -> RED
+            blocks = 100 * 1024
+            free = 8 * 1024 if path == "/" else 50 * 1024
+            return SimpleNamespace(f_blocks=blocks, f_bfree=free, f_bavail=free, f_frsize=1024**2)
+
+        res = collect_disk_usage(mounts=("/",), statvfs_fn=fake_statvfs)
+        self.assertEqual(res.severity, Severity.RED)
+        self.assertAlmostEqual(res.details["mounts"][0]["used_percent"], 92.0)
+
+    def test_btrfs_usage(self) -> None:
+        cmd = ("btrfs", "filesystem", "usage", "/")
+        runner = _mock_runner({cmd: CommandResult(list(cmd), 0, BTRFS_SAMPLE, "")})
+        res = collect_btrfs_usage(runner)
+        self.assertEqual(res.severity, Severity.GREEN)
+        self.assertAlmostEqual(res.details["allocated_percent"], 12.0)
+        self.assertAlmostEqual(res.details["metadata_used_percent"], 23.27)
+
+    def test_snapper_list_and_thresholds(self) -> None:
+        snaps = parse_snapper_list(SNAPPER_SAMPLE)
+        self.assertEqual(len(snaps), 3)
+        self.assertEqual(snaps[0]["id"], "1")
+
+        cmd = ("snapper", "-c", "root", "list")
+        runner = _mock_runner({cmd: CommandResult(list(cmd), 0, SNAPPER_SAMPLE, "")})
+        res = collect_snapper_status(runner, config=JanitorConfig(snapper_warn_count=2, snapper_crit_count=10))
+        self.assertEqual(res.severity, Severity.YELLOW)
+        self.assertEqual(len(res.remediations), 1)
+
+    def test_journal_disk_usage(self) -> None:
+        cmd = ("journalctl", "--disk-usage")
+        runner = _mock_runner(
+            {cmd: CommandResult(list(cmd), 0, "Archived and active journals take up 750.0M in the file system.\n", "")}
+        )
+        res = collect_journal_disk_usage(runner)
+        self.assertEqual(res.severity, Severity.YELLOW)
+        self.assertEqual(res.remediations[0].commands, ["journalctl --vacuum-size=200M"])
+
+    def test_docker_storage_ndjson(self) -> None:
+        cmd = ("docker", "system", "df", "--format", "{{json .}}")
+        ndjson = (
+            '{"Type":"Images","TotalCount":"4","Active":"1","Size":"3.5GB","Reclaimable":"2.8GB (80%)"}\n'
+            '{"Type":"Containers","TotalCount":"1","Active":"1","Size":"0B","Reclaimable":"0B"}\n'
+        )
+        runner = _mock_runner({cmd: CommandResult(list(cmd), 0, ndjson, "")})
+        res = collect_docker_storage(runner)
+        self.assertEqual(res.severity, Severity.YELLOW)
+        self.assertEqual(res.remediations[0].commands, ["docker system prune -a"])
+
+
+if __name__ == "__main__":
+    unittest.main()

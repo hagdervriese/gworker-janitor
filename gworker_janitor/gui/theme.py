@@ -1,0 +1,82 @@
+"""KDE Breeze Light/Dark palette-aware styling helpers for PySide6."""
+
+from __future__ import annotations
+
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication
+
+from gworker_janitor.core.models import Severity
+
+
+def is_dark_palette(palette: QPalette | None = None) -> bool:
+    pal = palette or QApplication.palette()
+    return pal.color(QPalette.ColorRole.Window).lightness() < 128
+
+
+def severity_colors(severity: Severity, dark: bool) -> tuple[str, str]:
+    """Return (background_hex, foreground_hex) with high contrast for Breeze Light & Dark."""
+    if dark:
+        return {
+            Severity.GREEN: ("#1b3a29", "#7ee2a8"),
+            Severity.YELLOW: ("#3f3212", "#f6d365"),
+            Severity.RED: ("#451c1f", "#ff8b94"),
+        }[severity]
+    return {
+        Severity.GREEN: ("#e3f6eb", "#146c3a"),
+        Severity.YELLOW: ("#fef5db", "#8a5a00"),
+        Severity.RED: ("#fde8ea", "#a61c28"),
+    }[severity]
+
+
+def severity_dot_color(severity: Severity, dark: bool) -> str:
+    if dark:
+        return {
+            Severity.GREEN: "#4cd98c",
+            Severity.YELLOW: "#f3c64f",
+            Severity.RED: "#ff6b77",
+        }[severity]
+    return {
+        Severity.GREEN: "#1e9e54",
+        Severity.YELLOW: "#c98300",
+        Severity.RED: "#d12c38",
+    }[severity]
+
+
+def build_minimal_stylesheet(dark: bool) -> str:
+    """Minimal QSS that preserves native Breeze Light/Dark widgets and adds clean card framing."""
+    border = "rgba(255, 255, 255, 0.10)" if dark else "rgba(0, 0, 0, 0.10)"
+    subtle_bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(0, 0, 0, 0.02)"
+    return f"""
+    QFrame#HealthCard, QFrame#CopilotPanel {{
+        background-color: palette(base);
+        border: 1px solid {border};
+        border-radius: 10px;
+    }}
+    QFrame#TopBanner {{
+        background-color: palette(base);
+        border: 1px solid {border};
+        border-radius: 10px;
+    }}
+    QFrame#CheckRow {{
+        background-color: {subtle_bg};
+        border-radius: 6px;
+    }}
+    QLabel#CardTitle {{
+        font-size: 14px;
+        font-weight: 600;
+    }}
+    QLabel#SectionTitle {{
+        font-size: 15px;
+        font-weight: 600;
+    }}
+    QLabel#MutedLabel {{
+        color: palette(placeholder-text);
+    }}
+    QPlainTextEdit#CommandPreview {{
+        font-family: monospace;
+        font-size: 12px;
+        border: 1px solid {border};
+        border-radius: 6px;
+        padding: 6px;
+    }}
+    """
