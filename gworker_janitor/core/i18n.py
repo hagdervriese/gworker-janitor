@@ -125,14 +125,14 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.question_placeholder": "Optional question (e.g. 'Are these journal errors harmless?')",
         "gui.pacnew_attach": "Attach .pacnew diff:",
         "gui.none": "None",
-        "gui.ask_janitor": "Ask Janitor (agy)",
-        "gui.asking_agy": "Asking agy...",
+        "gui.ask_janitor": "Build Janitor Report",
+        "gui.asking_agy": "Building report...",
         "gui.open_konsole": "Open in agy (Konsole)",
         "gui.copy_json": "Copy Compact JSON",
         "gui.triage_placeholder": (
-            "Click 'Ask Janitor (agy)' after a scan to get plain-language triage, "
+            "Click 'Build Janitor Report' after a scan to get plain-language triage, "
             "explanations, and reviewable Arch / gWorker remediation proposals.\n\n"
-            "Zero AI tokens are used until you click Ask Janitor."
+            "Zero AI tokens are used until you click Build Janitor Report."
         ),
         "gui.triage_running_meta": "Running headless `agy` triage...",
         "gui.triage_failed_meta": "Triage failed",
@@ -260,12 +260,12 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.question_placeholder": "Optionale Frage (z. B. ‚Sind diese Journal-Fehler harmlos?‘)",
         "gui.pacnew_attach": ".pacnew-Diff anhängen:",
         "gui.none": "Keine",
-        "gui.ask_janitor": "Janitor fragen (agy)",
-        "gui.asking_agy": "Frage agy...",
+        "gui.ask_janitor": "Janitor Bericht erstellen",
+        "gui.asking_agy": "Erstelle Bericht...",
         "gui.open_konsole": "In agy öffnen (Konsole)",
         "gui.copy_json": "Kompaktes JSON kopieren",
         "gui.triage_placeholder": (
-            "Klicke nach einem Scan auf ‚Janitor fragen (agy)‘, um verständliche Einschätzungen, "
+            "Klicke nach einem Scan auf ‚Janitor Bericht erstellen‘, um verständliche Einschätzungen, "
             "Erklärungen und prüfbare Arch-/gWorker-Lösungsvorschläge zu erhalten.\n\n"
             "Bis dahin werden keinerlei KI-Tokens verbraucht."
         ),
