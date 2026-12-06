@@ -18,6 +18,7 @@ from pathlib import Path
 
 from gworker_janitor.core.command import CommandRunner, run_readonly
 from gworker_janitor.core.config import load_config, save_config
+from gworker_janitor.core.i18n import tr, tr_check, tr_check_summary
 from gworker_janitor.core.models import HealthReport, Severity
 
 SERVICE_NAME = "gworker-janitor-watch.service"
@@ -120,7 +121,8 @@ def enable_watcher(
     cfg = load_config()
     cfg.watcher_schedule = schedule
     save_config(cfg)
-    return True, f"Quiet background watcher enabled ({schedule})."
+    sched_label = tr(f"gui.watcher_{schedule}")
+    return True, tr("cli.watcher_enabled", schedule=sched_label)
 
 
 def disable_watcher(
@@ -144,7 +146,7 @@ def disable_watcher(
     cfg = load_config()
     cfg.watcher_schedule = "off"
     save_config(cfg)
-    return True, "Quiet background watcher disabled."
+    return True, tr("cli.watcher_disabled")
 
 
 def get_watcher_status(
@@ -205,15 +207,18 @@ def send_health_notification(
     if report.overall_severity == Severity.RED:
         urgency = "critical"
         icon = "dialog-error"
-        title = f"gWorker Janitor: {counts['red']} Critical, {counts['yellow']} Warning"
+        title = tr("notify.title_red", red=counts["red"], yellow=counts["yellow"])
     else:
         urgency = "normal"
         icon = "dialog-warning"
-        title = f"gWorker Janitor: {counts['yellow']} Warning{'s' if counts['yellow'] != 1 else ''}"
+        if counts["yellow"] == 1:
+            title = tr("notify.title_yellow_one")
+        else:
+            title = tr("notify.title_yellow_many", yellow=counts["yellow"])
 
-    lines = [f"• {c.title}: {c.summary}" for c in issues[:4]]
+    lines = [f"• {tr_check(c.id, c.title)}: {tr_check_summary(c)}" for c in issues[:4]]
     if len(issues) > 4:
-        lines.append(f"… and {len(issues) - 4} more. Open gWorker Janitor to inspect.")
+        lines.append(tr("notify.more", count=len(issues) - 4))
     body = "\n".join(lines)
 
     res = runner(

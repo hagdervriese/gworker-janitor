@@ -38,11 +38,12 @@ Runs concurrently in ~1–2 seconds with `LC_ALL=C` (locale-independent) and **z
 ## Two User-Facing Surfaces
 
 ### 1. Native Qt 6 (`PySide6`) Command Center GUI
-Inherits your native KDE Plasma 6 Breeze Light / Dark palette:
+Inherits your native KDE Plasma 6 Breeze Light / Dark palette with a **1/3 Results Overview · 2/3 Co-Pilot** layout:
 - Green / Yellow / Red health cards with expandable details
 - One-click **Scan Now** (online or `--offline`)
 - **Ask Janitor (`agy`)** triage panel + **"Open in `agy` (Konsole)"** handoff
 - Reviewable **Review Fixes** dialog with exact command preview and Snapper checkpoint toggle
+- Built-in **Language** switcher (`Auto` / `English` / `Deutsch`) covering GUI, CLI, KDE notifications, and `agy` replies
 - Built-in **Watcher** cadence selector (`Off` / `Daily` / `Weekly`)
 
 ### 2. Quiet Background Watcher (`systemd --user`)

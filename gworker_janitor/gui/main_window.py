@@ -30,7 +30,8 @@ from gworker_janitor.ai.agy_client import (
     detect_agy,
     launch_agy_in_konsole,
 )
-from gworker_janitor.core.config import JanitorConfig, load_config
+from gworker_janitor.core.config import JanitorConfig, load_config, save_config
+from gworker_janitor.core.i18n import set_language, tr, tr_severity
 from gworker_janitor.core.models import HealthReport, RemediationAction, Severity
 from gworker_janitor.gui.widgets import HealthCard, RemediationDialog, StatusPill
 from gworker_janitor.gui.workers import ExecutionWorker, ScanWorker, TriageWorker
@@ -39,14 +40,16 @@ from gworker_janitor.service.watcher import disable_watcher, enable_watcher, get
 
 
 class MainWindow(QMainWindow):
-    """Minimalist native Qt 6 Command Center for gWorker workstations."""
+    """Minimalist native Qt 6 Command Center (1/3 Results Overview · 2/3 Co-Pilot)."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{__app_title__} v{__version__}")
-        self.resize(1120, 740)
+        self.resize(1170, 760)
 
         self._config: JanitorConfig = load_config()
+        set_language(self._config.language)
+
         self._report: HealthReport | None = None
         self._triage: TriageResult | None = None
         self._agy_status = detect_agy(custom_binary=self._config.agy_binary)
@@ -57,8 +60,10 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._sync_watcher_selector()
+        self._sync_language_selector()
 
-        # Run initial zero-token Layer 1 scan immediately after window shows
+        # Apply exact 1/3 left · 2/3 right split once geometry is realized, then scan
+        QTimer.singleShot(0, self._apply_initial_split)
         QTimer.singleShot(80, self.start_scan)
 
     def _build_ui(self) -> None:
@@ -73,7 +78,7 @@ class MainWindow(QMainWindow):
         banner.setObjectName("TopBanner")
         bl = QHBoxLayout(banner)
         bl.setContentsMargins(14, 10, 14, 10)
-        bl.setSpacing(12)
+        bl.setSpacing(10)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
@@ -81,95 +86,101 @@ class MainWindow(QMainWindow):
         title_lbl = QLabel(f"<b>{__app_title__}</b>")
         title_lbl.setStyleSheet("font-size: 16px;")
         title_row.addWidget(title_lbl)
-        self._overall_pill = StatusPill(Severity.GREEN, "SCANNING")
+        self._overall_pill = StatusPill(Severity.GREEN, tr("sev.scanning"))
         title_row.addWidget(self._overall_pill)
         title_row.addStretch(1)
         title_col.addLayout(title_row)
 
-        self._subtitle_lbl = QLabel("Read-only Layer 1 collector (zero AI tokens)")
+        self._subtitle_lbl = QLabel(tr("gui.subtitle_initial"))
         self._subtitle_lbl.setObjectName("MutedLabel")
         title_col.addWidget(self._subtitle_lbl)
         bl.addLayout(title_col, 1)
 
+        # Language selector (Auto / English / Deutsch)
+        self._lang_lbl = QLabel(tr("gui.lang_label"))
+        self._lang_lbl.setObjectName("MutedLabel")
+        bl.addWidget(self._lang_lbl)
+
+        self._lang_combo = QComboBox()
+        self._lang_combo.addItem(tr("gui.lang_auto"), "auto")
+        self._lang_combo.addItem("English", "en")
+        self._lang_combo.addItem("Deutsch", "de")
+        self._lang_combo.currentIndexChanged.connect(self._on_language_changed)
+        bl.addWidget(self._lang_combo)
+
         # Watcher cadence selector
-        watcher_lbl = QLabel("Watcher:")
-        watcher_lbl.setObjectName("MutedLabel")
-        bl.addWidget(watcher_lbl)
+        self._watcher_lbl = QLabel(tr("gui.watcher_label"))
+        self._watcher_lbl.setObjectName("MutedLabel")
+        bl.addWidget(self._watcher_lbl)
 
         self._watcher_combo = QComboBox()
-        self._watcher_combo.addItem("Off", "off")
-        self._watcher_combo.addItem("Daily", "daily")
-        self._watcher_combo.addItem("Weekly", "weekly")
-        self._watcher_combo.setToolTip(
-            "Quiet systemd --user timer (zero idle RAM, zero AI tokens; notifies only on Yellow/Red)"
-        )
+        self._watcher_combo.addItem(tr("gui.watcher_off"), "off")
+        self._watcher_combo.addItem(tr("gui.watcher_daily"), "daily")
+        self._watcher_combo.addItem(tr("gui.watcher_weekly"), "weekly")
+        self._watcher_combo.setToolTip(tr("gui.watcher_tooltip"))
         self._watcher_combo.currentIndexChanged.connect(self._on_watcher_changed)
         bl.addWidget(self._watcher_combo)
 
-        self._offline_cb = QCheckBox("Offline")
-        self._offline_cb.setToolTip("Skip network checks (Arch News, Chrome API, appima check)")
+        self._offline_cb = QCheckBox(tr("gui.offline"))
+        self._offline_cb.setToolTip(tr("gui.offline_tooltip"))
         bl.addWidget(self._offline_cb)
 
-        self._scan_btn = QPushButton("Scan Now")
+        self._scan_btn = QPushButton(tr("gui.scan_now"))
         self._scan_btn.clicked.connect(self.start_scan)
         bl.addWidget(self._scan_btn)
 
-        self._fixes_btn = QPushButton("Review Fixes (0)")
+        self._fixes_btn = QPushButton(tr("gui.review_fixes", count=0))
         self._fixes_btn.setEnabled(False)
         self._fixes_btn.clicked.connect(self._open_remediation_dialog)
         bl.addWidget(self._fixes_btn)
 
         root.addWidget(banner)
 
-        # --- Main Splitter: Left Health Cards | Right `agy` Co-Pilot ---
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # --- Main Splitter: 1/3 Left (Results Overview) | 2/3 Right (Janitor Co-Pilot) ---
+        self._splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter.setChildrenCollapsible(False)
 
-        # Left pane: scrollable health cards
+        # Left 1/3 pane: scrollable health cards overview
         cards_scroll = QScrollArea()
         cards_scroll.setWidgetResizable(True)
         cards_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        cards_scroll.setMinimumWidth(330)
         self._cards_container = QWidget()
         self._cards_layout = QVBoxLayout(self._cards_container)
         self._cards_layout.setContentsMargins(0, 0, 6, 0)
         self._cards_layout.setSpacing(10)
         self._cards_layout.addStretch(1)
         cards_scroll.setWidget(self._cards_container)
-        splitter.addWidget(cards_scroll)
+        self._splitter.addWidget(cards_scroll)
 
-        # Right pane: Antigravity CLI (`agy`) Co-Pilot panel
+        # Right 2/3 pane: Antigravity CLI (`agy`) Co-Pilot panel
         copilot = QFrame()
         copilot.setObjectName("CopilotPanel")
+        copilot.setMinimumWidth(460)
         cl = QVBoxLayout(copilot)
         cl.setContentsMargins(14, 12, 14, 12)
         cl.setSpacing(10)
 
         cp_head = QHBoxLayout()
-        cp_title = QLabel("Janitor Co-Pilot (agy)")
-        cp_title.setObjectName("SectionTitle")
-        cp_head.addWidget(cp_title)
+        self._cp_title = QLabel(tr("gui.copilot_title"))
+        self._cp_title.setObjectName("SectionTitle")
+        cp_head.addWidget(self._cp_title)
         cp_head.addStretch(1)
 
-        agy_badge_txt = (
-            f"agy v{self._agy_status.version}"
-            if self._agy_status.available and self._agy_status.version
-            else ("agy ready" if self._agy_status.available else "agy not installed")
-        )
         self._agy_badge = StatusPill(
             Severity.GREEN if self._agy_status.available else Severity.YELLOW,
-            agy_badge_txt,
+            self._agy_badge_text(),
         )
         cp_head.addWidget(self._agy_badge)
         cl.addLayout(cp_head)
 
-        cp_hint = QLabel(
-            "Feeds only the compact Layer 1 JSON health report into `agy` on demand for plain-English triage."
-        )
-        cp_hint.setObjectName("MutedLabel")
-        cp_hint.setWordWrap(True)
-        cl.addWidget(cp_hint)
+        self._cp_hint = QLabel(tr("gui.copilot_hint"))
+        self._cp_hint.setObjectName("MutedLabel")
+        self._cp_hint.setWordWrap(True)
+        cl.addWidget(self._cp_hint)
 
         self._question_input = QLineEdit()
-        self._question_input.setPlaceholderText("Optional question (e.g. 'Are these journal errors harmless?')")
+        self._question_input.setPlaceholderText(tr("gui.question_placeholder"))
         self._question_input.returnPressed.connect(self.start_triage)
         cl.addWidget(self._question_input)
 
@@ -177,19 +188,20 @@ class MainWindow(QMainWindow):
         self._pacnew_row = QWidget()
         pr = QHBoxLayout(self._pacnew_row)
         pr.setContentsMargins(0, 0, 0, 0)
-        pr.addWidget(QLabel("Attach .pacnew diff:"))
+        self._pacnew_lbl = QLabel(tr("gui.pacnew_attach"))
+        pr.addWidget(self._pacnew_lbl)
         self._pacnew_combo = QComboBox()
         pr.addWidget(self._pacnew_combo, 1)
         self._pacnew_row.setVisible(False)
         cl.addWidget(self._pacnew_row)
 
         btn_row = QHBoxLayout()
-        self._triage_btn = QPushButton("Ask Janitor (agy)")
+        self._triage_btn = QPushButton(tr("gui.ask_janitor"))
         self._triage_btn.setEnabled(False)
         self._triage_btn.clicked.connect(self.start_triage)
         btn_row.addWidget(self._triage_btn, 1)
 
-        self._konsole_btn = QPushButton("Open in agy (Konsole)")
+        self._konsole_btn = QPushButton(tr("gui.open_konsole"))
         self._konsole_btn.setEnabled(self._agy_status.available)
         self._konsole_btn.clicked.connect(self._open_in_konsole)
         btn_row.addWidget(self._konsole_btn)
@@ -197,11 +209,7 @@ class MainWindow(QMainWindow):
 
         self._triage_view = QTextBrowser()
         self._triage_view.setOpenExternalLinks(True)
-        self._triage_view.setPlaceholderText(
-            "Click 'Ask Janitor (agy)' after a scan to get plain-English triage, "
-            "explanations, and reviewable Arch / gWorker remediation proposals.\n\n"
-            "Zero AI tokens are used until you click Ask Janitor."
-        )
+        self._triage_view.setPlaceholderText(tr("gui.triage_placeholder"))
         cl.addWidget(self._triage_view, 1)
 
         footer_row = QHBoxLayout()
@@ -209,18 +217,89 @@ class MainWindow(QMainWindow):
         self._triage_meta.setObjectName("MutedLabel")
         footer_row.addWidget(self._triage_meta, 1)
 
-        copy_btn = QPushButton("Copy Compact JSON")
-        copy_btn.setFlat(True)
-        copy_btn.clicked.connect(self._copy_compact_json)
-        footer_row.addWidget(copy_btn)
+        self._copy_btn = QPushButton(tr("gui.copy_json"))
+        self._copy_btn.setFlat(True)
+        self._copy_btn.clicked.connect(self._copy_compact_json)
+        footer_row.addWidget(self._copy_btn)
         cl.addLayout(footer_row)
 
-        splitter.addWidget(copilot)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        root.addWidget(splitter, 1)
+        self._splitter.addWidget(copilot)
+        self._splitter.setStretchFactor(0, 1)
+        self._splitter.setStretchFactor(1, 2)
+        self._splitter.setSizes([390, 780])
+        root.addWidget(self._splitter, 1)
 
-        self.statusBar().showMessage("Ready")
+        self.statusBar().showMessage(tr("gui.status_ready"))
+
+    def _apply_initial_split(self) -> None:
+        """Enforce exact 1/3 Results Overview (left) and 2/3 Co-Pilot (right) on startup."""
+        total = max(self._splitter.width(), self.width() - 28, 900)
+        left = max(330, total // 3)
+        right = max(460, total - left)
+        self._splitter.setSizes([left, right])
+
+    def _agy_badge_text(self) -> str:
+        if self._agy_status.available:
+            return f"agy v{self._agy_status.version}" if self._agy_status.version else tr("gui.agy_ready")
+        return tr("gui.agy_missing")
+
+    # ------------------------------------------------------------------
+    # Live Language Switching (Auto / English / Deutsch)
+    # ------------------------------------------------------------------
+    def _sync_language_selector(self) -> None:
+        self._lang_combo.blockSignals(True)
+        idx = self._lang_combo.findData(self._config.language)
+        self._lang_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._lang_combo.blockSignals(False)
+
+    def _on_language_changed(self, _index: int) -> None:
+        pref = str(self._lang_combo.currentData())
+        set_language(pref)
+        self._config.language = pref
+        save_config(self._config)
+        self._retranslate_ui()
+
+    def _retranslate_ui(self) -> None:
+        """Refresh all UI labels, cards, and triage view immediately on language change."""
+        self._lang_lbl.setText(tr("gui.lang_label"))
+        self._lang_combo.setItemText(0, tr("gui.lang_auto"))
+
+        self._watcher_lbl.setText(tr("gui.watcher_label"))
+        self._watcher_combo.setToolTip(tr("gui.watcher_tooltip"))
+        self._watcher_combo.setItemText(0, tr("gui.watcher_off"))
+        self._watcher_combo.setItemText(1, tr("gui.watcher_daily"))
+        self._watcher_combo.setItemText(2, tr("gui.watcher_weekly"))
+
+        self._offline_cb.setText(tr("gui.offline"))
+        self._offline_cb.setToolTip(tr("gui.offline_tooltip"))
+        self._scan_btn.setText(tr("gui.scan_now"))
+        self._update_fixes_button()
+
+        self._cp_title.setText(tr("gui.copilot_title"))
+        self._agy_badge.set_status(
+            Severity.GREEN if self._agy_status.available else Severity.YELLOW,
+            self._agy_badge_text(),
+        )
+        self._cp_hint.setText(tr("gui.copilot_hint"))
+        self._question_input.setPlaceholderText(tr("gui.question_placeholder"))
+        self._pacnew_lbl.setText(tr("gui.pacnew_attach"))
+        if self._pacnew_combo.count() > 0:
+            self._pacnew_combo.setItemText(0, tr("gui.none"))
+        if not (self._triage_worker and self._triage_worker.isRunning()):
+            self._triage_btn.setText(tr("gui.ask_janitor"))
+        self._konsole_btn.setText(tr("gui.open_konsole"))
+        self._triage_view.setPlaceholderText(tr("gui.triage_placeholder"))
+        self._copy_btn.setText(tr("gui.copy_json"))
+
+        if self._report:
+            self._render_report(self._report)
+        else:
+            self._subtitle_lbl.setText(tr("gui.subtitle_initial"))
+
+        if self._triage and self._triage.ok:
+            self._render_triage(self._triage)
+
+        self.statusBar().showMessage(tr("gui.status_ready"))
 
     # ------------------------------------------------------------------
     # Layer 1 Scanning
@@ -230,28 +309,29 @@ class MainWindow(QMainWindow):
             return
         self._scan_btn.setEnabled(False)
         self._triage_btn.setEnabled(False)
-        self._overall_pill.set_status(Severity.GREEN, "SCANNING...")
-        self.statusBar().showMessage("Running read-only Layer 1 health checks...")
+        self._overall_pill.set_status(Severity.GREEN, tr("sev.scanning"))
+        self.statusBar().showMessage(tr("gui.status_scanning"))
 
         self._scan_worker = ScanWorker(offline=self._offline_cb.isChecked(), config=self._config)
         self._scan_worker.scan_finished.connect(self._on_scan_finished)
         self._scan_worker.scan_failed.connect(self._on_scan_failed)
         self._scan_worker.start()
 
-    def _on_scan_finished(self, report: HealthReport) -> None:
-        self._report = report
-        self._scan_btn.setEnabled(True)
-        self._triage_btn.setEnabled(self._agy_status.available)
-
+    def _render_report(self, report: HealthReport) -> None:
         counts = report.counts()
         self._overall_pill.set_status(report.overall_severity)
         self._subtitle_lbl.setText(
-            f"{report.hostname} · {report.kernel} · "
-            f"OK {counts['green']} · Warn {counts['yellow']} · Crit {counts['red']} · "
-            f"{report.scan_duration_ms} ms"
+            tr(
+                "gui.subtitle_report",
+                hostname=report.hostname,
+                kernel=report.kernel,
+                green=counts["green"],
+                yellow=counts["yellow"],
+                red=counts["red"],
+                ms=report.scan_duration_ms,
+            )
         )
 
-        # Rebuild health cards
         while self._cards_layout.count():
             item = self._cards_layout.takeAt(0)
             w = item.widget()
@@ -262,6 +342,12 @@ class MainWindow(QMainWindow):
             self._cards_layout.addWidget(HealthCard(cat))
         self._cards_layout.addStretch(1)
 
+    def _on_scan_finished(self, report: HealthReport) -> None:
+        self._report = report
+        self._scan_btn.setEnabled(True)
+        self._triage_btn.setEnabled(self._agy_status.available)
+        self._render_report(report)
+
         # Populate optional .pacnew selector if any exist
         pacnew_files: list[str] = []
         for chk in report.all_checks():
@@ -270,7 +356,7 @@ class MainWindow(QMainWindow):
                 break
         self._pacnew_combo.clear()
         if pacnew_files:
-            self._pacnew_combo.addItem("None", "")
+            self._pacnew_combo.addItem(tr("gui.none"), "")
             for p in pacnew_files:
                 self._pacnew_combo.addItem(p, p)
             self._pacnew_row.setVisible(True)
@@ -279,14 +365,18 @@ class MainWindow(QMainWindow):
 
         self._update_fixes_button()
         self.statusBar().showMessage(
-            f"Scan complete in {report.scan_duration_ms} ms ({report.timestamp})"
+            tr("gui.status_scan_done", ms=report.scan_duration_ms, ts=report.timestamp)
         )
 
     def _on_scan_failed(self, err: str) -> None:
         self._scan_btn.setEnabled(True)
-        self._overall_pill.set_status(Severity.RED, "ERROR")
-        self.statusBar().showMessage(f"Scan failed: {err}")
-        QMessageBox.warning(self, "Scan Error", f"Health scan failed:\n{err}")
+        self._overall_pill.set_status(Severity.RED, tr("sev.error"))
+        self.statusBar().showMessage(tr("gui.status_scan_failed", err=err))
+        QMessageBox.warning(
+            self,
+            tr("gui.dlg_scan_err_title"),
+            tr("gui.dlg_scan_err_body", err=err),
+        )
 
     # ------------------------------------------------------------------
     # Layer 2 Antigravity CLI (`agy`) Triage & Konsole Handoff
@@ -300,7 +390,7 @@ class MainWindow(QMainWindow):
         if not self._agy_status.available:
             QMessageBox.information(
                 self,
-                "Antigravity CLI (`agy`) Not Found",
+                tr("gui.dlg_agy_missing_title"),
                 self._agy_status.install_hint,
             )
             return
@@ -311,9 +401,9 @@ class MainWindow(QMainWindow):
             extra_ctx = collect_pacnew_diff(str(selected_pacnew))
 
         self._triage_btn.setEnabled(False)
-        self._triage_btn.setText("Asking agy...")
-        self._triage_meta.setText("Running headless `agy` triage...")
-        self.statusBar().showMessage("Contacting Antigravity CLI (`agy`) with compact JSON report...")
+        self._triage_btn.setText(tr("gui.asking_agy"))
+        self._triage_meta.setText(tr("gui.triage_running_meta"))
+        self.statusBar().showMessage(tr("gui.status_triage_start"))
 
         self._triage_worker = TriageWorker(
             self._report,
@@ -325,38 +415,30 @@ class MainWindow(QMainWindow):
         self._triage_worker.triage_failed.connect(self._on_triage_failed)
         self._triage_worker.start()
 
-    def _on_triage_finished(self, result: TriageResult) -> None:
-        self._triage = result
-        self._triage_btn.setEnabled(True)
-        self._triage_btn.setText("Ask Janitor (agy)")
-
-        if not result.ok:
-            self._triage_view.setPlainText(f"Triage error:\n{result.error}")
-            self._triage_meta.setText("Triage failed")
-            self.statusBar().showMessage(f"agy triage error: {result.error}")
-            return
-
+    def _render_triage(self, result: TriageResult) -> None:
         html_parts = [
             f"<h3>{html.escape(result.headline)}</h3>",
             f"<p>{html.escape(result.overall_assessment)}</p>",
         ]
         if result.findings:
-            html_parts.append("<h4>Prioritized Findings</h4><ul>")
+            html_parts.append(f"<h4>{html.escape(tr('gui.triage_findings_heading'))}</h4><ul>")
             for f in result.findings:
+                sev_lbl = tr_severity(f.severity.value)
                 html_parts.append(
-                    f"<li><b>[{html.escape(f.severity.label)}] {html.escape(f.check_id)}:</b> "
+                    f"<li><b>[{html.escape(sev_lbl)}] {html.escape(f.check_id)}:</b> "
                     f"{html.escape(f.explanation)}"
-                    f"<br/><i>Recommendation:</i> {html.escape(f.recommendation)}</li>"
+                    f"<br/><i>{html.escape(tr('gui.triage_recommendation'))}</i> "
+                    f"{html.escape(f.recommendation)}</li>"
                 )
             html_parts.append("</ul>")
 
         if result.proposed_fixes:
-            html_parts.append("<h4>Proposed Safe Fixes (click 'Review Fixes' to inspect &amp; apply)</h4><ul>")
+            html_parts.append(f"<h4>{html.escape(tr('gui.triage_fixes_heading'))}</h4><ul>")
             for fix in result.proposed_fixes:
-                snap = " (Snapper checkpoint)" if fix.requires_snapper_checkpoint else ""
+                snap = tr("gui.triage_snapper_tag") if fix.requires_snapper_checkpoint else ""
                 cmds = "; ".join(fix.commands)
                 html_parts.append(
-                    f"<li><b>{html.escape(fix.title)}</b>{snap}"
+                    f"<li><b>{html.escape(fix.title)}</b>{html.escape(snap)}"
                     f"<br/><code>{html.escape(cmds)}</code></li>"
                 )
             html_parts.append("</ul>")
@@ -367,19 +449,31 @@ class MainWindow(QMainWindow):
         if result.duration_seconds is not None:
             meta.append(f"{result.duration_seconds:.1f}s")
         if result.usage.get("total_tokens") is not None:
-            meta.append(f"{result.usage['total_tokens']} tokens")
+            meta.append(tr("gui.tokens", count=result.usage["total_tokens"]))
         if result.conversation_id:
-            meta.append("Konsole resume ready")
+            meta.append(tr("gui.triage_konsole_ready"))
         self._triage_meta.setText(" · ".join(meta))
 
+    def _on_triage_finished(self, result: TriageResult) -> None:
+        self._triage = result
+        self._triage_btn.setEnabled(True)
+        self._triage_btn.setText(tr("gui.ask_janitor"))
+
+        if not result.ok:
+            self._triage_view.setPlainText(tr("cli.triage_failed", err=result.error))
+            self._triage_meta.setText(tr("gui.triage_failed_meta"))
+            self.statusBar().showMessage(tr("gui.status_triage_err", err=result.error))
+            return
+
+        self._render_triage(result)
         self._update_fixes_button()
-        self.statusBar().showMessage("Antigravity CLI triage complete.")
+        self.statusBar().showMessage(tr("gui.status_triage_done"))
 
     def _on_triage_failed(self, err: str) -> None:
         self._triage_btn.setEnabled(True)
-        self._triage_btn.setText("Ask Janitor (agy)")
-        self._triage_view.setPlainText(f"Triage failed:\n{err}")
-        self.statusBar().showMessage(f"Triage failed: {err}")
+        self._triage_btn.setText(tr("gui.ask_janitor"))
+        self._triage_view.setPlainText(tr("cli.triage_failed", err=err))
+        self.statusBar().showMessage(tr("gui.status_triage_err", err=err))
 
     def _open_in_konsole(self) -> None:
         conv_id = self._triage.conversation_id if (self._triage and self._triage.ok) else None
@@ -391,13 +485,13 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(msg)
         if not ok:
-            QMessageBox.warning(self, "Open in agy (Konsole)", msg)
+            QMessageBox.warning(self, tr("gui.open_konsole"), msg)
 
     def _copy_compact_json(self) -> None:
         if not self._report:
             return
         QApplication.clipboard().setText(self._report.to_compact_json())
-        self.statusBar().showMessage("Copied compact JSON health report to clipboard.")
+        self.statusBar().showMessage(tr("gui.status_copied_json"))
 
     # ------------------------------------------------------------------
     # Reviewable Remediation Flow
@@ -418,7 +512,7 @@ class MainWindow(QMainWindow):
 
     def _update_fixes_button(self) -> None:
         actions = self._combined_remediations()
-        self._fixes_btn.setText(f"Review Fixes ({len(actions)})")
+        self._fixes_btn.setText(tr("gui.review_fixes", count=len(actions)))
         self._fixes_btn.setEnabled(bool(actions))
 
     def _open_remediation_dialog(self) -> None:
@@ -432,7 +526,7 @@ class MainWindow(QMainWindow):
             return
 
         self._fixes_btn.setEnabled(False)
-        self.statusBar().showMessage("Launching reviewed remediation plan...")
+        self.statusBar().showMessage(tr("gui.status_exec_launching"))
         self._exec_worker = ExecutionWorker(dlg.execution_plan, prefer_konsole=dlg.prefer_konsole)
         self._exec_worker.exec_finished.connect(self._on_exec_finished)
         self._exec_worker.start()
@@ -440,18 +534,18 @@ class MainWindow(QMainWindow):
     def _on_exec_finished(self, res: ExecutionResult) -> None:
         self._update_fixes_button()
         if res.launched_in_konsole:
-            self.statusBar().showMessage("Opened remediation session in Konsole. Click 'Scan Now' when done.")
+            self.statusBar().showMessage(tr("gui.status_exec_konsole"))
             return
         if res.ok:
-            self.statusBar().showMessage("Remediation completed. Refreshing health scan...")
+            self.statusBar().showMessage(tr("gui.status_exec_done"))
             self.start_scan()
         else:
             QMessageBox.warning(
                 self,
-                "Remediation Failed",
-                res.stderr or f"Command exited with status {res.returncode}.",
+                tr("gui.dlg_exec_err_title"),
+                res.stderr or f"Exit code {res.returncode}.",
             )
-            self.statusBar().showMessage("Remediation exited with an error.")
+            self.statusBar().showMessage(tr("gui.status_exec_err"))
 
     # ------------------------------------------------------------------
     # Quiet Background Watcher Toggle
@@ -471,5 +565,5 @@ class MainWindow(QMainWindow):
             ok, msg = enable_watcher(schedule)
         self.statusBar().showMessage(msg)
         if not ok:
-            QMessageBox.warning(self, "Watcher Timer", msg)
+            QMessageBox.warning(self, tr("gui.dlg_watcher_title"), msg)
             self._sync_watcher_selector()

@@ -22,6 +22,9 @@ def config_path() -> Path:
 class JanitorConfig:
     """Configurable thresholds and runtime options."""
 
+    # UI / CLI / agy language: "auto", "en", or "de"
+    language: str = "auto"
+
     # Watcher cadence: "off", "daily", or "weekly"
     watcher_schedule: str = "off"
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from gworker_janitor.core.command import CommandRunner, run_readonly
 from gworker_janitor.core.config import JanitorConfig
+from gworker_janitor.core.i18n import tr
 from gworker_janitor.core.models import HealthReport, RemediationAction, Severity
 
 AGY_INSTALL_CMD = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
@@ -197,6 +198,7 @@ def build_triage_prompt(
     *,
     extra_context: str | None = None,
     user_question: str | None = None,
+    language: str | None = None,
 ) -> str:
     """Build a token-efficient sysadmin triage prompt using ONLY the compact JSON report."""
     sections = [
@@ -208,6 +210,7 @@ def build_triage_prompt(
         "- Be concise, practical, and prioritize genuine issues over harmless noise.",
         "- For any proposed system-level command (pacman, .pacnew, systemd, ufw), set "
         "`requires_snapper_checkpoint: true` and `requires_root: true` as appropriate.",
+        f"- {tr('agy.lang_instruction', lang=language)}",
         "- Return JSON matching the requested schema.",
         "",
         "COMPACT_HEALTH_REPORT_JSON:",
@@ -332,6 +335,7 @@ def run_agy_triage(
     user_question: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    language: str | None = None,
     runner: CommandRunner = run_readonly,
 ) -> TriageResult:
     """Run headless `agy` triage on the compact Layer 1 JSON health report."""
@@ -347,6 +351,7 @@ def run_agy_triage(
         report,
         extra_context=extra_context,
         user_question=user_question,
+        language=language,
     )
     timeout_sec = max(15, int(cfg.agy_timeout_seconds))
     cmd = [
@@ -389,6 +394,7 @@ def build_konsole_handoff_command(
     focus_note: str | None = None,
     agy_binary: str | None = None,
     konsole_binary: str | None = None,
+    language: str | None = None,
 ) -> list[str]:
     """Build the command to launch an interactive `agy` troubleshooting session in Konsole."""
     konsole = konsole_binary or shutil.which("konsole") or "konsole"
@@ -397,10 +403,7 @@ def build_konsole_handoff_command(
     if conversation_id:
         return [konsole, "--workdir", str(Path.home()), "-e", agy, "--conversation", conversation_id]
 
-    intro_parts = [
-        "Help me troubleshoot my gWorker Arch Linux workstation (read-only first; "
-        "always explain commands and offer a Snapper checkpoint before changing the system)."
-    ]
+    intro_parts = [tr("agy.konsole_intro", lang=language)]
     if focus_note:
         intro_parts.append(f"Focus: {focus_note}")
     if report is not None:
@@ -434,6 +437,6 @@ def launch_agy_in_konsole(
     )
     try:
         subprocess.Popen(cmd, start_new_session=True)  # noqa: S603
-        return True, "Opened interactive `agy` session in Konsole."
+        return True, tr("agy.konsole_opened")
     except OSError as exc:
         return False, f"Failed to launch Konsole: {exc}"

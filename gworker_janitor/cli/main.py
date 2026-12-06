@@ -26,6 +26,15 @@ from gworker_janitor.ai.agy_client import (
 )
 from gworker_janitor.collectors.runner import run_full_scan
 from gworker_janitor.core.config import load_config
+from gworker_janitor.core.i18n import (
+    VALID_LANGUAGE_PREFS,
+    set_language,
+    tr,
+    tr_category,
+    tr_check,
+    tr_check_summary,
+    tr_severity,
+)
 from gworker_janitor.core.models import HealthReport, Severity
 from gworker_janitor.service.watcher import (
     disable_watcher,
@@ -47,7 +56,7 @@ _DIM = "\033[2m"
 
 
 def _badge(sev: Severity) -> str:
-    tag = f"[{sev.label:4s}]"
+    tag = f"[{tr_severity(sev.value):4s}]"
     if not _USE_COLOR:
         return tag
     return f"{_BOLD}{_ANSI[sev]}{tag}{_RESET}"
@@ -65,28 +74,30 @@ def format_report_text(report: HealthReport) -> str:
     counts = report.counts()
     lines = [
         f"{_bold(__app_title__)} v{report.app_version} — {report.hostname} ({report.kernel})",
-        f"Overall: {_badge(report.overall_severity)}  "
-        f"(OK: {counts['green']}, Warn: {counts['yellow']}, Crit: {counts['red']})  "
+        f"{tr('cli.overall')} {_badge(report.overall_severity)}  "
+        f"{tr('cli.counts', green=counts['green'], yellow=counts['yellow'], red=counts['red'])}  "
         f"{_dim(f'{report.scan_duration_ms} ms')}",
         "",
     ]
     for cat in report.categories:
-        lines.append(f"{_badge(cat.severity)} {_bold(cat.title)}")
+        lines.append(f"{_badge(cat.severity)} {_bold(tr_category(cat.id, cat.title))}")
         for chk in cat.checks:
-            lines.append(f"  {_badge(chk.severity)} {chk.title}: {chk.summary}")
+            lines.append(
+                f"  {_badge(chk.severity)} {tr_check(chk.id, chk.title)}: {tr_check_summary(chk)}"
+            )
         lines.append("")
 
     rems = report.all_remediations()
     if rems:
-        lines.append(_bold("Reviewable Remediation Proposals (read-only; nothing was executed):"))
+        lines.append(_bold(tr("cli.remediations_header")))
         for idx, rem in enumerate(rems, start=1):
             flags = []
             if rem.requires_root:
-                flags.append("root")
+                flags.append(tr("rem.tag_root"))
             if rem.requires_snapper_checkpoint:
-                flags.append("snapper-checkpoint")
+                flags.append(tr("rem.tag_snapper"))
             if rem.interactive_only:
-                flags.append("interactive")
+                flags.append(tr("rem.tag_konsole"))
             meta = f" ({', '.join(flags)})" if flags else ""
             lines.append(f"  {idx}. {rem.title}{_dim(meta)}")
             for cmd in rem.commands:
@@ -123,7 +134,7 @@ def _cmd_triage(args: argparse.Namespace) -> int:
         return 1
 
     if not args.json:
-        print(f"Running fast Layer 1 health scan (zero tokens)...", file=sys.stderr)
+        print(tr("cli.scanning_layer1"), file=sys.stderr)
     report = run_full_scan(offline=args.offline, config=cfg)
 
     extra_parts: list[str] = []
@@ -134,7 +145,7 @@ def _cmd_triage(args: argparse.Namespace) -> int:
     if not args.json:
         ver_str = f" v{agy_status.version}" if agy_status.version else ""
         print(
-            f"Sending compact JSON report ({len(report.to_compact_json())} bytes) to `agy`{ver_str}...",
+            tr("cli.sending_to_agy", bytes=len(report.to_compact_json()), ver=ver_str),
             file=sys.stderr,
         )
 
@@ -152,7 +163,7 @@ def _cmd_triage(args: argparse.Namespace) -> int:
         return 0 if result.ok else 1
 
     if not result.ok:
-        print(f"Triage failed: {result.error}", file=sys.stderr)
+        print(tr("cli.triage_failed", err=result.error), file=sys.stderr)
         return 1
 
     print()
@@ -161,16 +172,16 @@ def _cmd_triage(args: argparse.Namespace) -> int:
     print()
 
     if result.findings:
-        print(_bold("Prioritized Findings:"))
+        print(_bold(tr("cli.findings_header")))
         for f in result.findings:
             print(f"  {_badge(f.severity)} [{f.check_id}] {f.explanation}")
             print(f"      -> {f.recommendation}")
         print()
 
     if result.proposed_fixes:
-        print(_bold("Proposed Safe Fixes (review before running):"))
+        print(_bold(tr("cli.fixes_header")))
         for idx, fix in enumerate(result.proposed_fixes, start=1):
-            snap = " [Snapper checkpoint recommended]" if fix.requires_snapper_checkpoint else ""
+            snap = tr("cli.snapper_recommended") if fix.requires_snapper_checkpoint else ""
             print(f"  {idx}. {fix.title}{snap}")
             if fix.description:
                 print(f"     {fix.description}")
@@ -223,12 +234,12 @@ def _cmd_service(args: argparse.Namespace) -> int:
     action = args.service_action
     if action == "status":
         st = get_watcher_status()
-        print(f"Schedule : {st.schedule}")
-        print(f"Enabled  : {st.timer_enabled}")
-        print(f"Active   : {st.timer_active}")
+        print(f"{tr('cli.service_schedule'):12s}: {st.schedule}")
+        print(f"{tr('cli.service_enabled'):12s}: {st.timer_enabled}")
+        print(f"{tr('cli.service_active'):12s}: {st.timer_active}")
         if st.next_trigger:
-            print(f"Next run : {st.next_trigger}")
-        print(f"Unit dir : {st.unit_dir}")
+            print(f"{tr('cli.service_next'):12s}: {st.next_trigger}")
+        print(f"{tr('cli.service_unit_dir'):12s}: {st.unit_dir}")
         return 0
     if action == "enable":
         ok, msg = enable_watcher(args.schedule)
@@ -261,6 +272,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Minimalist Arch Linux System Janitor & Health Command Center for gWorker.",
     )
     parser.add_argument("--version", action="version", version=f"{__app_name__} {__version__}")
+    parser.add_argument(
+        "--lang",
+        choices=list(VALID_LANGUAGE_PREFS),
+        default=None,
+        help="UI/CLI/agy language override: auto, en, or de",
+    )
 
     sub = parser.add_subparsers(dest="command")
 
@@ -320,6 +337,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    cfg = load_config()
+    set_language(args.lang or cfg.language)
 
     if args.command is None:
         # Mirror appima: launch GUI by default when a graphical session is active & PySide6 exists

@@ -7,6 +7,18 @@ from gworker_janitor.core.command import (
     run_readonly,
 )
 from gworker_janitor.core.config import JanitorConfig, load_config, save_config
+from gworker_janitor.core.i18n import (
+    SUPPORTED_LANGUAGES,
+    VALID_LANGUAGE_PREFS,
+    detect_system_language,
+    get_language,
+    resolve_language,
+    set_language,
+    tr,
+    tr_category,
+    tr_check,
+    tr_severity,
+)
 from gworker_janitor.core.models import (
     CategorySummary,
     CheckResult,

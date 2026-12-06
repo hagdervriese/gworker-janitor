@@ -9,6 +9,8 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from gworker_janitor import __app_name__, __app_title__, __version__
+from gworker_janitor.core.config import load_config
+from gworker_janitor.core.i18n import set_language
 from gworker_janitor.gui.main_window import MainWindow
 from gworker_janitor.gui.theme import build_minimal_stylesheet, is_dark_palette
 
@@ -25,6 +27,7 @@ def _find_icon() -> QIcon:
 
 
 def main() -> int:
+    set_language(load_config().language)
     app = QApplication(sys.argv)
     app.setApplicationName(__app_name__)
     app.setApplicationDisplayName(__app_title__)
