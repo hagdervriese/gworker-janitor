@@ -35,7 +35,8 @@ PY_HOME="$(find "${PYTHON_INSTALL_DIR}" -maxdepth 1 -type d -name 'cpython-3.12*
 cp -a "${PY_HOME}" "${APPDIR}/usr/python"
 
 # 2. Install gworker-janitor + PySide6-Essentials directly into the bundled Python
-uv pip install --python "${APPDIR}/usr/python/bin/python3" --no-cache "${ROOT_DIR}[gui]"
+rm -f "${APPDIR}/usr/python/lib/python3.12/EXTERNALLY-MANAGED"
+uv pip install --python "${APPDIR}/usr/python/bin/python3" --break-system-packages --no-cache "${ROOT_DIR}[gui]"
 
 # 3. Trim unused Qt6 modules & debug symbols to keep the AppImage lean
 SITE_PKGS="$("${APPDIR}/usr/python/bin/python3" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
@@ -62,11 +63,21 @@ if [[ -d "${PYSIDE_DIR}" ]]; then
     find "${APPDIR}/usr/python" -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true
 fi
 
-# 4. Install icon, desktop file, and AppRun
-cp "${ROOT_DIR}/packaging/appimage/gworker-janitor.svg" "${APPDIR}/gworker-janitor.svg"
+# 4. Install icon (SVG + 256x256 PNG for .DirIcon compliance), desktop file, and AppRun
 cp "${ROOT_DIR}/packaging/appimage/gworker-janitor.svg" "${APPDIR}/usr/share/icons/hicolor/scalable/apps/gworker-janitor.svg"
-cp "${ROOT_DIR}/packaging/appimage/gworker-janitor.svg" "${APPDIR}/.DirIcon"
 cp "${ROOT_DIR}/packaging/appimage/gworker-janitor.svg" "${SITE_PKGS}/gworker_janitor/gui/gworker-janitor.svg"
+
+QT_QPA_PLATFORM=offscreen "${APPDIR}/usr/python/bin/python3" -c "
+import sys
+from PySide6.QtGui import QGuiApplication, QIcon
+app = QGuiApplication(sys.argv)
+pm = QIcon('${ROOT_DIR}/packaging/appimage/gworker-janitor.svg').pixmap(256, 256)
+assert not pm.isNull(), 'Failed to rasterize SVG icon'
+pm.save('${APPDIR}/gworker-janitor.png', 'PNG')
+"
+mkdir -p "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
+cp "${APPDIR}/gworker-janitor.png" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/gworker-janitor.png"
+ln -sf gworker-janitor.png "${APPDIR}/.DirIcon"
 
 cp "${ROOT_DIR}/packaging/appimage/gworker-janitor.desktop" "${APPDIR}/gworker-janitor.desktop"
 cp "${ROOT_DIR}/packaging/appimage/gworker-janitor.desktop" "${APPDIR}/usr/share/applications/gworker-janitor.desktop"

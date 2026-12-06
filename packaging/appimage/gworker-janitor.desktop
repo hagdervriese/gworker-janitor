@@ -6,6 +6,6 @@ Comment=Minimalist Arch Linux System Janitor & Health Command Center with Antigr
 Exec=gworker-janitor %U
 Icon=gworker-janitor
 Terminal=false
-Categories=System;Monitor;Utility;
+Categories=System;Monitor;
 Keywords=arch;linux;btrfs;snapper;health;janitor;gworker;agy;
 StartupWMClass=gworker-janitor
