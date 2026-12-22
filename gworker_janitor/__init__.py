@@ -2,5 +2,5 @@
 
 __app_name__ = "gworker-janitor"
 __app_title__ = "gWorker Janitor"
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = ["__app_name__", "__app_title__", "__version__"]

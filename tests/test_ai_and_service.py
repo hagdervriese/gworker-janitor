@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,7 +23,11 @@ from gworker_janitor.core.models import (
     RemediationAction,
     Severity,
 )
-from gworker_janitor.service.executor import build_execution_plan, execute_plan
+from gworker_janitor.service.executor import (
+    build_execution_plan,
+    execute_plan,
+    render_konsole_script,
+)
 from gworker_janitor.service.watcher import (
     render_service_unit,
     render_timer_unit,
@@ -191,6 +196,23 @@ class TestExecutorAndWatcher(unittest.TestCase):
         res = execute_plan(plan, confirmed=False)
         self.assertFalse(res.ok)
         self.assertIn("confirmation", res.stderr.lower())
+
+    def test_konsole_script_with_single_quotes_passes_bash_syntax_check(self) -> None:
+        action = RemediationAction(
+            id="storage-snapper-migrate-prejanitor",
+            title="Enable Auto-Rotation on Old pre-janitor Snapshots & Prune",
+            description="Assigns number cleanup algorithm.",
+            commands=[
+                "bash -c 'for id in 13 15 20; do snapper -c root modify --cleanup-algorithm number \"$id\"; done'",
+                "snapper -c root cleanup number",
+            ],
+            requires_root=True,
+            requires_snapper_checkpoint=False,
+        )
+        plan = build_execution_plan([action], create_snapper_checkpoint=True)
+        script = render_konsole_script(plan)
+        proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"bash -n failed: {proc.stderr}\n{script}")
 
     def test_watcher_units_and_silent_on_green(self) -> None:
         svc = render_service_unit("/home/hag/Apps/gworker-janitor.AppImage watch --notify")

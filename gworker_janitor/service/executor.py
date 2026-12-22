@@ -94,16 +94,10 @@ def build_execution_plan(
     )
 
 
-def execute_in_konsole(plan: ExecutionPlan) -> ExecutionResult:
-    """Launch the reviewed ExecutionPlan inside an interactive Konsole window."""
-    if not plan.commands:
-        return ExecutionResult(ok=False, returncode=1, stderr="No commands selected.")
-
-    konsole = shutil.which("konsole")
-    if not konsole:
-        return ExecutionResult(ok=False, returncode=127, stderr="`konsole` not found in PATH.")
-
+def render_konsole_script(plan: ExecutionPlan) -> str:
+    """Render the bash script executed inside an interactive Konsole session."""
     script_lines = [
+        "set -e",
         "echo '=== gWorker Janitor — Reviewable Remediation Session ==='",
         "echo ''",
     ]
@@ -114,9 +108,11 @@ def execute_in_konsole(plan: ExecutionPlan) -> ExecutionResult:
         script_lines.append("echo ''")
 
     for cmd in plan.commands:
-        needs_sudo = plan.requires_root and not cmd.lstrip().startswith(("sudo ", "systemctl --user", "docker ", '"'))
+        needs_sudo = plan.requires_root and not cmd.lstrip().startswith(
+            ("sudo ", "systemctl --user", "docker ", '"')
+        )
         run_line = f"sudo {cmd}" if needs_sudo else cmd
-        script_lines.append(f"echo '+ {run_line}'")
+        script_lines.append(f"printf '%s\\n' {shlex.quote('+ ' + run_line)}")
         script_lines.append(run_line)
 
     script_lines.extend(
@@ -125,7 +121,19 @@ def execute_in_konsole(plan: ExecutionPlan) -> ExecutionResult:
             "echo '=== Done. Close this Konsole window when finished. ==='",
         ]
     )
-    full_script = "set -e\n" + "\n".join(script_lines)
+    return "\n".join(script_lines)
+
+
+def execute_in_konsole(plan: ExecutionPlan) -> ExecutionResult:
+    """Launch the reviewed ExecutionPlan inside an interactive Konsole window."""
+    if not plan.commands:
+        return ExecutionResult(ok=False, returncode=1, stderr="No commands selected.")
+
+    konsole = shutil.which("konsole")
+    if not konsole:
+        return ExecutionResult(ok=False, returncode=127, stderr="`konsole` not found in PATH.")
+
+    full_script = render_konsole_script(plan)
 
     try:
         subprocess.Popen(  # noqa: S603
