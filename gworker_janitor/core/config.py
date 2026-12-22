@@ -22,6 +22,9 @@ def config_path() -> Path:
 class JanitorConfig:
     """Configurable thresholds and runtime options."""
 
+    # Schema version for safe default threshold migrations
+    config_version: int = 2
+
     # UI / CLI / agy language: "auto", "en", or "de"
     language: str = "auto"
 
@@ -29,16 +32,17 @@ class JanitorConfig:
     watcher_schedule: str = "off"
 
     # Arch & storage thresholds
-    pacman_cache_warn_gib: float = 2.0
-    pacman_cache_crit_gib: float = 5.0
+    pacman_cache_warn_gib: float = 4.0
+    pacman_cache_crit_gib: float = 8.0
+    pacman_cache_reclaim_warn_mib: float = 500.0
     disk_warn_percent: int = 80
     disk_crit_percent: int = 90
     boot_warn_percent: int = 80
     boot_crit_percent: int = 92
     btrfs_alloc_warn_percent: int = 85
     btrfs_alloc_crit_percent: int = 95
-    snapper_warn_count: int = 40
-    snapper_crit_count: int = 80
+    snapper_warn_count: int = 60
+    snapper_crit_count: int = 100
     journal_warn_mib: float = 500.0
     journal_crit_mib: float = 1500.0
     docker_reclaim_warn_gib: float = 2.0
@@ -80,6 +84,17 @@ def load_config(path: Path | None = None) -> JanitorConfig:
             return JanitorConfig()
         valid_keys = JanitorConfig.__dataclass_fields__.keys()
         filtered = {k: v for k, v in raw.items() if k in valid_keys}
+        # Gently migrate untouched v0.1 defaults (2/5 GiB cache, 40/80 snapper) to v0.2 defaults
+        if int(raw.get("config_version", 1)) < 2:
+            if filtered.get("pacman_cache_warn_gib") == 2.0:
+                filtered["pacman_cache_warn_gib"] = 4.0
+            if filtered.get("pacman_cache_crit_gib") == 5.0:
+                filtered["pacman_cache_crit_gib"] = 8.0
+            if filtered.get("snapper_warn_count") == 40:
+                filtered["snapper_warn_count"] = 60
+            if filtered.get("snapper_crit_count") == 80:
+                filtered["snapper_crit_count"] = 100
+            filtered["config_version"] = 2
         return JanitorConfig(**filtered)
     except (OSError, ValueError, TypeError):
         return JanitorConfig()

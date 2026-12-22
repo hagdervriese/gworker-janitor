@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -223,6 +224,46 @@ def parse_snapper_list(stdout: str) -> list[dict[str, str]]:
     return snapshots
 
 
+def parse_snapper_config(stdout: str) -> dict[str, str]:
+    """Parse `snapper -c <cfg> get-config` key/value table."""
+    cfg_map: dict[str, str] = {}
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if not line or ("|" not in line and "│" not in line):
+            continue
+        sep = "|" if "|" in line else "│"
+        parts = [p.strip() for p in line.split(sep, 1)]
+        if len(parts) == 2 and parts[0] and parts[0] != "Key":
+            cfg_map[parts[0]] = parts[1]
+    return cfg_map
+
+
+def _snapper_retention_ceiling(cfg_map: dict[str, str]) -> int | None:
+    """Compute Snapper's steady-state snapshot ceiling from its configured limits."""
+    limit_keys = (
+        "NUMBER_LIMIT",
+        "NUMBER_LIMIT_IMPORTANT",
+        "TIMELINE_LIMIT_HOURLY",
+        "TIMELINE_LIMIT_DAILY",
+        "TIMELINE_LIMIT_WEEKLY",
+        "TIMELINE_LIMIT_MONTHLY",
+        "TIMELINE_LIMIT_QUARTERLY",
+        "TIMELINE_LIMIT_YEARLY",
+    )
+    total = 0
+    found_any = False
+    for key in limit_keys:
+        val = cfg_map.get(key, "")
+        if not val:
+            continue
+        # Handle range syntax like "5-15" -> take upper bound
+        m = re.findall(r"\d+", val)
+        if m:
+            total += int(m[-1])
+            found_any = True
+    return total if found_any else None
+
+
 def collect_snapper_status(
     runner: CommandRunner = run_readonly,
     *,
@@ -231,7 +272,6 @@ def collect_snapper_status(
     t0 = time.monotonic()
     cfg = config or JanitorConfig()
     res = runner(["snapper", "-c", cfg.snapper_config, "list"], timeout=8.0)
-    ms = int((time.monotonic() - t0) * 1000)
 
     if res.not_found:
         return CheckResult(
@@ -241,7 +281,7 @@ def collect_snapper_status(
             severity=Severity.YELLOW,
             summary="`snapper` not installed",
             details={"available": False},
-            duration_ms=ms,
+            duration_ms=int((time.monotonic() - t0) * 1000),
         )
 
     if not res.ok:
@@ -252,14 +292,36 @@ def collect_snapper_status(
             severity=Severity.RED,
             summary=f"Snapper config '{cfg.snapper_config}' unavailable",
             details={"stderr": res.stderr.strip()[:250]},
-            duration_ms=ms,
+            duration_ms=int((time.monotonic() - t0) * 1000),
         )
 
     snaps = parse_snapper_list(res.stdout)
     count = len(snaps)
-    if count >= cfg.snapper_crit_count:
+
+    # Inspect live Snapper retention config so normal retention never triggers false warnings
+    cfg_res = runner(["snapper", "-c", cfg.snapper_config, "get-config"], timeout=5.0)
+    snapper_cfg_map = parse_snapper_config(cfg_res.stdout) if cfg_res.ok else {}
+    configured_ceiling = _snapper_retention_ceiling(snapper_cfg_map)
+
+    effective_warn = cfg.snapper_warn_count
+    effective_crit = cfg.snapper_crit_count
+    if configured_ceiling is not None:
+        effective_warn = max(effective_warn, configured_ceiling + 15)
+        effective_crit = max(effective_crit, effective_warn + 30)
+
+    # Detect legacy pre-janitor checkpoints created without a cleanup algorithm
+    unmanaged_janitor = [
+        s
+        for s in snaps
+        if not s.get("cleanup") and s.get("description", "").startswith("pre-janitor:")
+    ]
+    unmanaged_janitor_ids = [s["id"] for s in unmanaged_janitor]
+
+    ms = int((time.monotonic() - t0) * 1000)
+
+    if count >= effective_crit:
         severity = Severity.RED
-    elif count >= cfg.snapper_warn_count:
+    elif count >= effective_warn or len(unmanaged_janitor_ids) >= 5:
         severity = Severity.YELLOW
     else:
         severity = Severity.GREEN
@@ -268,15 +330,45 @@ def collect_snapper_status(
     oldest_date = snaps[0]["date"] if snaps else ""
 
     remediations: list[RemediationAction] = []
-    if severity != Severity.GREEN:
+    safe_cfg = shlex.quote(cfg.snapper_config)
+
+    if len(unmanaged_janitor_ids) >= 5:
+        id_list = " ".join(unmanaged_janitor_ids)
+        modify_cmd = (
+            f"bash -c 'for id in {id_list}; do "
+            f"snapper -c {safe_cfg} modify --cleanup-algorithm number \"$id\"; done'"
+        )
+        remediations.append(
+            RemediationAction(
+                id="storage-snapper-migrate-prejanitor",
+                title=(
+                    f"Enable Auto-Rotation on {len(unmanaged_janitor_ids)} Old "
+                    "pre-janitor Snapshots & Prune"
+                ),
+                description=(
+                    "Assigns Snapper's `number` cleanup algorithm to legacy unmanaged "
+                    "`pre-janitor:` snapshots (leaving your initial baseline snapshot untouched) "
+                    "and runs Snapper cleanup."
+                ),
+                commands=[
+                    modify_cmd,
+                    f"snapper -c {safe_cfg} cleanup number",
+                    f"snapper -c {safe_cfg} cleanup timeline",
+                ],
+                requires_root=True,
+                requires_snapper_checkpoint=False,
+                category="storage",
+            )
+        )
+    elif severity != Severity.GREEN:
         remediations.append(
             RemediationAction(
                 id="storage-snapper-cleanup",
                 title="Run Snapper Timeline & Number Cleanup",
                 description="Applies configured Snapper retention rules to prune old snapshots.",
                 commands=[
-                    f"snapper -c {cfg.snapper_config} cleanup timeline",
-                    f"snapper -c {cfg.snapper_config} cleanup number",
+                    f"snapper -c {safe_cfg} cleanup timeline",
+                    f"snapper -c {safe_cfg} cleanup number",
                 ],
                 requires_root=True,
                 requires_snapper_checkpoint=False,
@@ -284,15 +376,23 @@ def collect_snapper_status(
             )
         )
 
+    summary = f"{count} snapshot{'s' if count != 1 else ''} in '{cfg.snapper_config}'"
+    if unmanaged_janitor_ids:
+        summary += f" ({len(unmanaged_janitor_ids)} unmanaged pre-janitor)"
+
     return CheckResult(
         id="storage.snapper",
         category="storage",
         title="Snapper Snapshots",
         severity=severity,
-        summary=f"{count} snapshot{'s' if count != 1 else ''} in '{cfg.snapper_config}'",
+        summary=summary,
         details={
             "config": cfg.snapper_config,
             "count": count,
+            "configured_ceiling": configured_ceiling,
+            "effective_warn_threshold": effective_warn,
+            "unmanaged_pre_janitor_count": len(unmanaged_janitor_ids),
+            "unmanaged_pre_janitor_ids": unmanaged_janitor_ids,
             "oldest_date": oldest_date,
             "newest_date": newest_date,
             "recent": snaps[-5:],

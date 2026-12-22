@@ -279,11 +279,15 @@ class RemediationDialog(QDialog):
         if not selected:
             self._preview.setPlainText(tr("rem.preview_empty"))
             self._ok_btn.setEnabled(False)
+            self._snapper_cb.setEnabled(False)
             return
+
+        needs_snapper = any(a.requires_snapper_checkpoint for a in selected)
+        self._snapper_cb.setEnabled(needs_snapper)
 
         plan = build_execution_plan(
             selected,
-            create_snapper_checkpoint=self._snapper_cb.isChecked(),
+            create_snapper_checkpoint=self._snapper_cb.isChecked() and needs_snapper,
             snapper_config=self._snapper_config,
         )
         self._preview.setPlainText(plan.render_preview())
@@ -299,9 +303,10 @@ class RemediationDialog(QDialog):
         selected = self._selected_actions()
         if not selected:
             return
+        needs_snapper = any(a.requires_snapper_checkpoint for a in selected)
         self.execution_plan = build_execution_plan(
             selected,
-            create_snapper_checkpoint=self._snapper_cb.isChecked(),
+            create_snapper_checkpoint=self._snapper_cb.isChecked() and needs_snapper,
             snapper_config=self._snapper_config,
         )
         self.prefer_konsole = self._konsole_cb.isChecked() or self.execution_plan.interactive_only

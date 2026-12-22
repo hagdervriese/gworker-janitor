@@ -119,13 +119,60 @@ class TestArchCollectors(unittest.TestCase):
             self.assertEqual(res_ok.severity, Severity.GREEN)
             self.assertEqual(res_ok.details["files"], 1)
 
-            # Force low warn threshold to verify remediation generation
+            # Force low warn threshold without dry-run runner
             res_warn = collect_pacman_cache(
                 cache,
                 config=JanitorConfig(pacman_cache_warn_gib=0.000001, pacman_cache_crit_gib=1.0),
             )
             self.assertEqual(res_warn.severity, Severity.YELLOW)
             self.assertIn("paccache -rk2", res_warn.remediations[0].commands)
+
+            # With dry-run runner: keep-2 has 0 candidates, keep-1 saves 958 MiB -> suggests -rk1
+            runner_k1 = _mock_runner(
+                {
+                    ("paccache", "-dk2"): CommandResult(
+                        ["paccache", "-dk2"], 0, "==> no candidate packages found for pruning\n", ""
+                    ),
+                    ("paccache", "-duk0"): CommandResult(
+                        ["paccache", "-duk0"], 0, "==> no candidate packages found for pruning\n", ""
+                    ),
+                    ("paccache", "-dk1"): CommandResult(
+                        ["paccache", "-dk1"],
+                        0,
+                        "==> finished dry run: 121 candidates (disk space saved: 958.41 MiB)\n",
+                        "",
+                    ),
+                }
+            )
+            res_k1 = collect_pacman_cache(
+                cache,
+                runner=runner_k1,
+                config=JanitorConfig(pacman_cache_warn_gib=0.000001, pacman_cache_crit_gib=1.0),
+            )
+            self.assertEqual(res_k1.severity, Severity.YELLOW)
+            self.assertEqual(res_k1.remediations[0].commands, ["paccache -rk1", "paccache -ruk0"])
+
+            # With dry-run runner: keep-2 has 700 MiB reclaimable -> warns even if total < warn_gib
+            runner_k2 = _mock_runner(
+                {
+                    ("paccache", "-dk2"): CommandResult(
+                        ["paccache", "-dk2"],
+                        0,
+                        "==> finished dry run: 42 candidates (disk space saved: 700.00 MiB)\n",
+                        "",
+                    ),
+                    ("paccache", "-duk0"): CommandResult(
+                        ["paccache", "-duk0"], 0, "==> no candidate packages found for pruning\n", ""
+                    ),
+                }
+            )
+            res_k2 = collect_pacman_cache(
+                cache,
+                runner=runner_k2,
+                config=JanitorConfig(pacman_cache_warn_gib=4.0, pacman_cache_reclaim_warn_mib=500.0),
+            )
+            self.assertEqual(res_k2.severity, Severity.YELLOW)
+            self.assertEqual(res_k2.remediations[0].commands, ["paccache -rk2", "paccache -ruk0"])
 
     def test_kernel_match_and_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

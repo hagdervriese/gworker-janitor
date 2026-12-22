@@ -171,8 +171,21 @@ class TestExecutorAndWatcher(unittest.TestCase):
         )
         plan = build_execution_plan([action], create_snapper_checkpoint=True)
         self.assertIsNotNone(plan.snapper_checkpoint_command)
+        self.assertIn("--cleanup-algorithm number", plan.snapper_checkpoint_command or "")
         self.assertIn("pre-janitor:", plan.snapper_checkpoint_command or "")
         self.assertIn("pacman -Rns libfoo", plan.render_preview())
+
+        # Cleanup-only root action (requires_snapper_checkpoint=False) must NOT create a snapshot
+        cleanup = RemediationAction(
+            id="storage-snapper-cleanup",
+            title="Run Snapper Cleanup",
+            description="Prunes old snapshots",
+            commands=["snapper -c root cleanup number"],
+            requires_root=True,
+            requires_snapper_checkpoint=False,
+        )
+        cleanup_plan = build_execution_plan([cleanup], create_snapper_checkpoint=True)
+        self.assertIsNone(cleanup_plan.snapper_checkpoint_command)
 
         # Guardrail: must refuse execution without confirmed=True
         res = execute_plan(plan, confirmed=False)

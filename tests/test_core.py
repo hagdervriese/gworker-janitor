@@ -104,6 +104,29 @@ class TestModelsAndConfig(unittest.TestCase):
             self.assertEqual(loaded.watcher_schedule, "daily")
             self.assertAlmostEqual(loaded.pacman_cache_warn_gib, 3.5)
 
+    def test_config_migrates_v1_defaults_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "pacman_cache_warn_gib": 2.0,
+                        "pacman_cache_crit_gib": 5.0,
+                        "snapper_warn_count": 40,
+                        "snapper_crit_count": 80,
+                        "watcher_schedule": "daily",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_config(path)
+            self.assertEqual(loaded.config_version, 2)
+            self.assertAlmostEqual(loaded.pacman_cache_warn_gib, 4.0)
+            self.assertAlmostEqual(loaded.pacman_cache_crit_gib, 8.0)
+            self.assertEqual(loaded.snapper_warn_count, 60)
+            self.assertEqual(loaded.snapper_crit_count, 100)
+            self.assertEqual(loaded.watcher_schedule, "daily")
+
 
 if __name__ == "__main__":
     unittest.main()

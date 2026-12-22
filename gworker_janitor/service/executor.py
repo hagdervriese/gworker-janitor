@@ -74,13 +74,14 @@ def build_execution_plan(
         commands.extend(action.commands)
 
     snapper_cmd: str | None = None
-    if create_snapper_checkpoint and (needs_snapper or requires_root):
+    if create_snapper_checkpoint and needs_snapper:
         short_titles = ", ".join(a.title for a in actions[:3])
         if len(actions) > 3:
             short_titles += f" (+{len(actions) - 3} more)"
         desc = f"pre-janitor: {short_titles}"[:90]
         snapper_cmd = (
-            f"snapper -c {shlex.quote(snapper_config)} create -d {shlex.quote(desc)}"
+            f"snapper -c {shlex.quote(snapper_config)} create "
+            f"--cleanup-algorithm number -d {shlex.quote(desc)}"
         )
         requires_root = True
 

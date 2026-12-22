@@ -169,7 +169,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "rem.tag_root": "root",
         "rem.tag_snapper": "Snapper checkpoint",
         "rem.tag_konsole": "Konsole",
-        "rem.snapper_cb": "Create reversible Snapper checkpoint (`snapper -c {cfg} create -d \"pre-janitor: ...\"`)",
+        "rem.snapper_cb": "Create auto-rotated Snapper checkpoint (`snapper -c {cfg} create --cleanup-algorithm number -d \"pre-janitor: ...\"`)",
         "rem.konsole_cb": "Run interactively in Konsole (recommended so you can watch output & confirm prompts)",
         "rem.preview_label": "Exact Commands Preview:",
         "rem.preview_empty": "# Select one or more actions above to preview commands.",
@@ -305,7 +305,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "rem.tag_root": "Root",
         "rem.tag_snapper": "Snapper-Checkpoint",
         "rem.tag_konsole": "Konsole",
-        "rem.snapper_cb": "Wiederherstellbaren Snapper-Checkpoint erstellen (`snapper -c {cfg} create -d \"pre-janitor: ...\"`)",
+        "rem.snapper_cb": "Automatisch rotierenden Snapper-Checkpoint erstellen (`snapper -c {cfg} create --cleanup-algorithm number -d \"pre-janitor: ...\"`)",
         "rem.konsole_cb": "Interaktiv in Konsole ausführen (empfohlen, um Ausgaben & Rückfragen zu sehen)",
         "rem.preview_label": "Exakte Befehlsvorschau:",
         "rem.preview_empty": "# Wähle oben eine oder mehrere Maßnahmen aus, um die Befehle zu prüfen.",
@@ -418,7 +418,14 @@ def tr_check_summary(check: Any, *, lang: str | None = None) -> str:
             return f"{', '.join(parts)}-Datei(en) zur Prüfung gefunden"
 
     if cid == "arch.cache" and "human" in d and "files" in d:
-        return f"{d['human']} in {d['files']} zwischengespeicherten Dateien"
+        base = f"{d['human']} in {d['files']} zwischengespeicherten Dateien"
+        k2_b = int(d.get("reclaimable_keep2_bytes") or 0)
+        k1_b = int(d.get("reclaimable_keep1_bytes") or 0)
+        if k2_b > 0:
+            return f"{base} ({d.get('reclaimable_keep2_human')} bei Keep-2 freigebbar)"
+        if k1_b > 0 and str(getattr(check, "severity", "")) != "Severity.GREEN":
+            return f"{base} (Keep-2 sauber; {d.get('reclaimable_keep1_human')} bei Keep-1 freigebbar)"
+        return base
 
     if cid == "arch.kernel" and "running" in d:
         if d.get("reboot_required"):
@@ -452,7 +459,11 @@ def tr_check_summary(check: Any, *, lang: str | None = None) -> str:
     if cid == "storage.snapper" and "count" in d:
         cnt = int(d["count"])
         cfg_name = d.get("config", "root")
-        return f"{cnt} Snapshot{'s' if cnt != 1 else ''} in ‚{cfg_name}‘"
+        unmanaged = int(d.get("unmanaged_pre_janitor_count") or 0)
+        base = f"{cnt} Snapshot{'s' if cnt != 1 else ''} in ‚{cfg_name}‘"
+        if unmanaged > 0:
+            return f"{base} ({unmanaged} unverwaltete pre-janitor)"
+        return base
 
     if cid == "storage.journal" and "human" in d:
         return f"Journale belegen {d['human']}"

@@ -121,6 +121,35 @@ class TestSystemAndStorageCollectors(unittest.TestCase):
         self.assertEqual(res.severity, Severity.YELLOW)
         self.assertEqual(len(res.remediations), 1)
 
+    def test_snapper_detects_legacy_unmanaged_pre_janitor_snapshots(self) -> None:
+        legacy_table = "\n".join(
+            [
+                "# | Type | Pre # | Date | User | Cleanup | Description",
+                "--+------+-------+------+------+---------+------------",
+                "0 | single | | | root | | current",
+                "3 | single | | Sun Dec 6 | root | | gWorker initial clean install",
+                "13 | single | | Sun Dec 6 | root | | pre-janitor: Update",
+                "15 | single | | Mon Dec 7 | root | | pre-janitor: Update",
+                "20 | single | | Tue Dec 8 | root | | pre-janitor: Cache",
+                "30 | single | | Wed Dec 9 | root | | pre-janitor: Chrome",
+                "38 | single | | Thu Dec 10 | root | | pre-janitor: Cleanup",
+            ]
+        )
+        cfg_out = "Key | Value\nNUMBER_LIMIT | 15\nNUMBER_LIMIT_IMPORTANT | 10\nTIMELINE_LIMIT_HOURLY | 5\n"
+        runner = _mock_runner(
+            {
+                ("snapper", "-c", "root", "list"): CommandResult([], 0, legacy_table, ""),
+                ("snapper", "-c", "root", "get-config"): CommandResult([], 0, cfg_out, ""),
+            }
+        )
+        res = collect_snapper_status(runner)
+        self.assertEqual(res.severity, Severity.YELLOW)
+        self.assertEqual(res.details["unmanaged_pre_janitor_ids"], ["13", "15", "20", "30", "38"])
+        self.assertEqual(res.remediations[0].id, "storage-snapper-migrate-prejanitor")
+        self.assertIn("--cleanup-algorithm number", res.remediations[0].commands[0])
+        self.assertNotIn(" 3 ", f" {res.remediations[0].commands[0]} ")
+        self.assertFalse(res.remediations[0].requires_snapper_checkpoint)
+
     def test_journal_disk_usage(self) -> None:
         cmd = ("journalctl", "--disk-usage")
         runner = _mock_runner(

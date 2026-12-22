@@ -23,7 +23,12 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from gworker_janitor.core.command import CommandRunner, format_bytes, run_readonly
+from gworker_janitor.core.command import (
+    CommandRunner,
+    format_bytes,
+    parse_size_to_bytes,
+    run_readonly,
+)
 from gworker_janitor.core.config import JanitorConfig
 from gworker_janitor.core.models import (
     CategorySummary,
@@ -406,9 +411,26 @@ def collect_pacnew_files(etc_root: str | Path = "/etc") -> CheckResult:
     )
 
 
+_PACCACHE_SAVED_RE = re.compile(
+    r"(\d+)\s+candidates?\s+\(disk space saved:\s+([0-9.]+\s*[KMGTPE]?i?B)\)",
+    re.IGNORECASE,
+)
+
+
+def parse_paccache_dry_run(stdout: str) -> tuple[int, int]:
+    """Parse `paccache -d...` output into (candidate_count, saved_bytes)."""
+    match = _PACCACHE_SAVED_RE.search(stdout)
+    if not match:
+        return 0, 0
+    count = int(match.group(1))
+    saved = parse_size_to_bytes(match.group(2)) or 0
+    return count, saved
+
+
 def collect_pacman_cache(
     cache_dir: str | Path = "/var/cache/pacman/pkg",
     *,
+    runner: CommandRunner | None = None,
     config: JanitorConfig | None = None,
 ) -> CheckResult:
     t0 = time.monotonic()
@@ -450,41 +472,103 @@ def collect_pacman_cache(
             duration_ms=int((time.monotonic() - t0) * 1000),
         )
 
-    ms = int((time.monotonic() - t0) * 1000)
+    # Read-only paccache dry runs (only when scanning the real cache or an explicit runner is given)
+    k2_candidates, k2_saved = 0, 0
+    u0_candidates, u0_saved = 0, 0
+    k1_candidates, k1_saved = 0, 0
+    dry_run_checked = False
+
+    cmd_runner = runner
+    if cmd_runner is None and str(path) == "/var/cache/pacman/pkg":
+        cmd_runner = run_readonly
+
+    if cmd_runner is not None:
+        r_k2 = cmd_runner(["paccache", "-dk2"], timeout=8.0)
+        r_u0 = cmd_runner(["paccache", "-duk0"], timeout=8.0)
+        if r_k2.ok:
+            dry_run_checked = True
+            k2_candidates, k2_saved = parse_paccache_dry_run(r_k2.stdout)
+        if r_u0.ok:
+            u0_candidates, u0_saved = parse_paccache_dry_run(r_u0.stdout)
+
+    reclaim_k2_bytes = k2_saved + u0_saved
+    reclaim_k2_candidates = k2_candidates + u0_candidates
+
     gib = total_bytes / (1024**3)
+    reclaim_k2_mib = reclaim_k2_bytes / (1024**2)
+
+    # Check keep-1 dry run only if total cache exceeds threshold and keep-2 has nothing to prune
+    if cmd_runner is not None and gib >= cfg.pacman_cache_warn_gib and reclaim_k2_bytes == 0:
+        r_k1 = cmd_runner(["paccache", "-dk1"], timeout=8.0)
+        if r_k1.ok:
+            k1_candidates, k1_saved = parse_paccache_dry_run(r_k1.stdout)
+
+    ms = int((time.monotonic() - t0) * 1000)
+
     if gib >= cfg.pacman_cache_crit_gib:
         severity = Severity.RED
-    elif gib >= cfg.pacman_cache_warn_gib:
+    elif reclaim_k2_mib >= cfg.pacman_cache_reclaim_warn_mib:
+        severity = Severity.YELLOW
+    elif gib >= cfg.pacman_cache_warn_gib and (
+        not dry_run_checked or reclaim_k2_bytes > 0 or k1_saved > 0
+    ):
         severity = Severity.YELLOW
     else:
         severity = Severity.GREEN
 
     remediations: list[RemediationAction] = []
     if severity != Severity.GREEN:
-        remediations.append(
-            RemediationAction(
-                id="arch-clean-pacman-cache",
-                title="Prune Pacman Cache (Keep Last 2 Versions)",
-                description="Reclaims disk space in /var/cache/pacman/pkg while keeping 2 rollback versions.",
-                commands=["paccache -rk2", "paccache -ruk0"],
-                requires_root=True,
-                requires_snapper_checkpoint=False,
-                category="arch",
+        if not dry_run_checked or reclaim_k2_bytes > 0:
+            est = f" (~{format_bytes(reclaim_k2_bytes)} reclaimable)" if reclaim_k2_bytes > 0 else ""
+            remediations.append(
+                RemediationAction(
+                    id="arch-clean-pacman-cache",
+                    title=f"Prune Pacman Cache (Keep Last 2 Versions){est}",
+                    description="Reclaims disk space in /var/cache/pacman/pkg while keeping 2 rollback versions.",
+                    commands=["paccache -rk2", "paccache -ruk0"],
+                    requires_root=True,
+                    requires_snapper_checkpoint=False,
+                    category="arch",
+                )
             )
-        )
+        elif k1_saved > 0:
+            remediations.append(
+                RemediationAction(
+                    id="arch-clean-pacman-cache-k1",
+                    title=f"Prune Pacman Cache (Keep Last 1 Version, saves ~{format_bytes(k1_saved)})",
+                    description="Keep-2 cache has no prunable packages; keeping only the current version frees space.",
+                    commands=["paccache -rk1", "paccache -ruk0"],
+                    requires_root=True,
+                    requires_snapper_checkpoint=False,
+                    category="arch",
+                )
+            )
+
+    summary = f"{format_bytes(total_bytes)} across {file_count} cached files"
+    if dry_run_checked and reclaim_k2_bytes > 0:
+        summary += f" ({format_bytes(reclaim_k2_bytes)} reclaimable at keep-2)"
+    elif dry_run_checked and k1_saved > 0 and severity != Severity.GREEN:
+        summary += f" (keep-2 clean; {format_bytes(k1_saved)} reclaimable at keep-1)"
 
     return CheckResult(
         id="arch.cache",
         category="arch",
         title="Pacman Cache",
         severity=severity,
-        summary=f"{format_bytes(total_bytes)} across {file_count} cached files",
+        summary=summary,
         details={
             "path": str(path),
             "bytes": total_bytes,
             "human": format_bytes(total_bytes),
             "files": file_count,
             "skipped_entries": skipped_entries,
+            "reclaimable_keep2_bytes": reclaim_k2_bytes,
+            "reclaimable_keep2_human": format_bytes(reclaim_k2_bytes),
+            "reclaimable_keep2_candidates": reclaim_k2_candidates,
+            "reclaimable_keep1_bytes": k1_saved,
+            "reclaimable_keep1_human": format_bytes(k1_saved),
+            "reclaimable_keep1_candidates": k1_candidates,
+            "dry_run_checked": dry_run_checked,
         },
         remediations=remediations,
         duration_ms=ms,
@@ -581,7 +665,7 @@ def collect_arch_category(
         collect_arch_news(offline=offline, config=config),
         collect_orphans(runner),
         collect_pacnew_files(),
-        collect_pacman_cache(config=config),
+        collect_pacman_cache(runner=runner, config=config),
         collect_kernel_match(runner),
     ]
     return CategorySummary.from_checks("arch", "Arch Maintenance", checks)
