@@ -31,6 +31,11 @@ from gworker_janitor.core.models import (
     RemediationAction,
     Severity,
 )
+from gworker_janitor.core.runtime_env import (
+    is_feature_disabled,
+    is_unit_missing,
+    load_runtime_env,
+)
 
 
 def collect_disk_usage(
@@ -505,7 +510,13 @@ def collect_docker_storage(
     runner: CommandRunner = run_readonly,
     *,
     config: JanitorConfig | None = None,
-) -> CheckResult:
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
+    if is_feature_disabled(runtime_env, "GWORKER_INSTALL_DOCKER"):
+        return None
+    if is_unit_missing(runner, "docker.service"):
+        return None
+
     t0 = time.monotonic()
     cfg = config or JanitorConfig()
     res = runner(["docker", "system", "df", "--format", "{{json .}}"], timeout=8.0)
@@ -594,12 +605,15 @@ def collect_storage_category(
     *,
     runner: CommandRunner = run_readonly,
     config: JanitorConfig | None = None,
+    runtime_env: dict[str, str] | None = None,
 ) -> CategorySummary:
-    checks = [
+    env = runtime_env if runtime_env is not None else load_runtime_env()
+    raw_checks: list[CheckResult | None] = [
         collect_disk_usage(config=config),
         collect_btrfs_usage(runner, config=config),
         collect_snapper_status(runner, config=config),
         collect_journal_disk_usage(runner, config=config),
-        collect_docker_storage(runner, config=config),
+        collect_docker_storage(runner, config=config, runtime_env=env),
     ]
+    checks = [c for c in raw_checks if c is not None]
     return CategorySummary.from_checks("storage", "Storage, Btrfs & Snapper", checks)

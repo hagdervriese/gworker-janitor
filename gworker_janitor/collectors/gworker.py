@@ -27,6 +27,12 @@ from gworker_janitor.core.models import (
     RemediationAction,
     Severity,
 )
+from gworker_janitor.core.runtime_env import (
+    is_feature_disabled,
+    is_feature_enabled,
+    is_unit_missing,
+    load_runtime_env,
+)
 
 CHROME_VERSION_API_URL = (
     "https://versionhistory.googleapis.com/v1/chrome/platforms/linux/"
@@ -39,29 +45,50 @@ def _version_tuple(ver: str) -> tuple[int, ...]:
     return tuple(int(n) for n in nums)
 
 
-def collect_krdp_and_ufw(runner: CommandRunner = run_readonly) -> CheckResult:
+def collect_krdp_and_ufw(
+    runner: CommandRunner = run_readonly,
+    *,
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
     t0 = time.monotonic()
-    ufw_active = runner(["systemctl", "is-active", "ufw.service"], timeout=5.0)
-    ufw_enabled = runner(["systemctl", "is-enabled", "ufw.service"], timeout=5.0)
-    krdp_active = runner(
-        ["systemctl", "--user", "is-active", "app-org.kde.krdpserver.service"],
-        timeout=5.0,
+    ufw_missing = is_unit_missing(runner, "ufw.service")
+    krdp_disabled = is_feature_disabled(runtime_env, "GWORKER_ENABLE_HEADLESS_RDP")
+    krdp_missing = krdp_disabled or is_unit_missing(
+        runner, "app-org.kde.krdpserver.service", user=True
     )
-    krdp_enabled = runner(
-        ["systemctl", "--user", "is-enabled", "app-org.kde.krdpserver.service"],
-        timeout=5.0,
-    )
+
+    if ufw_missing and krdp_missing:
+        return None
+
+    ufw_state = "not-found"
+    ufw_en = "not-found"
+    if not ufw_missing:
+        ufw_active = runner(["systemctl", "is-active", "ufw.service"], timeout=5.0)
+        ufw_enabled = runner(["systemctl", "is-enabled", "ufw.service"], timeout=5.0)
+        ufw_state = ufw_active.stdout.strip() or "unknown"
+        ufw_en = ufw_enabled.stdout.strip() or "unknown"
+
+    krdp_state = "disabled" if krdp_disabled else "not-found"
+    krdp_en = "disabled" if krdp_disabled else "not-found"
+    if not krdp_missing:
+        krdp_active = runner(
+            ["systemctl", "--user", "is-active", "app-org.kde.krdpserver.service"],
+            timeout=5.0,
+        )
+        krdp_enabled = runner(
+            ["systemctl", "--user", "is-enabled", "app-org.kde.krdpserver.service"],
+            timeout=5.0,
+        )
+        krdp_state = krdp_active.stdout.strip() or "unknown"
+        krdp_en = krdp_enabled.stdout.strip() or "unknown"
+
     ms = int((time.monotonic() - t0) * 1000)
 
-    ufw_state = ufw_active.stdout.strip() or "unknown"
-    ufw_en = ufw_enabled.stdout.strip() or "unknown"
-    krdp_state = krdp_active.stdout.strip() or "unknown"
-    krdp_en = krdp_enabled.stdout.strip() or "unknown"
-
     remediations: list[RemediationAction] = []
-    if ufw_state != "active":
+    if not ufw_missing and ufw_state != "active":
         severity = Severity.RED
-        summary = f"Firewall ufw.service is {ufw_state} (KRDP: {krdp_state})"
+        krdp_suffix = "" if krdp_missing else f" (KRDP: {krdp_state})"
+        summary = f"Firewall ufw.service is {ufw_state}{krdp_suffix}"
         remediations.append(
             RemediationAction(
                 id="gworker-enable-ufw",
@@ -74,7 +101,7 @@ def collect_krdp_and_ufw(runner: CommandRunner = run_readonly) -> CheckResult:
                 category="gworker",
             )
         )
-    elif krdp_state == "failed":
+    elif not krdp_missing and krdp_state == "failed":
         severity = Severity.RED
         summary = f"KRDP server failed (ufw: {ufw_state})"
         remediations.append(
@@ -92,24 +119,32 @@ def collect_krdp_and_ufw(runner: CommandRunner = run_readonly) -> CheckResult:
                 category="gworker",
             )
         )
-    elif krdp_en == "enabled" and krdp_state != "active":
+    elif not krdp_missing and krdp_en == "enabled" and krdp_state != "active":
         severity = Severity.YELLOW
-        summary = f"ufw active; KRDP enabled but currently {krdp_state}"
+        summary = f"ufw {ufw_state}; KRDP enabled but currently {krdp_state}"
     else:
         severity = Severity.GREEN
-        summary = f"ufw {ufw_state} ({ufw_en}), KRDP {krdp_state} ({krdp_en})"
+        if krdp_missing:
+            summary = f"ufw {ufw_state} ({ufw_en})"
+        elif ufw_missing:
+            summary = f"KRDP {krdp_state} ({krdp_en})"
+        else:
+            summary = f"ufw {ufw_state} ({ufw_en}), KRDP {krdp_state} ({krdp_en})"
 
+    title = "Firewall (UFW)" if krdp_missing else "KRDP & Firewall (UFW)"
     return CheckResult(
         id="gworker.krdp_ufw",
         category="gworker",
-        title="KRDP & Firewall (UFW)",
+        title=title,
         severity=severity,
         summary=summary,
         details={
             "ufw_active": ufw_state,
             "ufw_enabled": ufw_en,
+            "ufw_skipped": ufw_missing,
             "krdp_active": krdp_state,
             "krdp_enabled": krdp_en,
+            "krdp_skipped": krdp_missing,
             "ufw_rules_note": "Detailed ufw rules require root (non-root Layer 1 checks service state).",
         },
         remediations=remediations,
@@ -117,8 +152,18 @@ def collect_krdp_and_ufw(runner: CommandRunner = run_readonly) -> CheckResult:
     )
 
 
-def collect_docker_portainer(runner: CommandRunner = run_readonly) -> CheckResult:
+def collect_docker_portainer(
+    runner: CommandRunner = run_readonly,
+    *,
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
+    if is_feature_disabled(runtime_env, "GWORKER_INSTALL_DOCKER"):
+        return None
+    if is_unit_missing(runner, "docker.service"):
+        return None
+
     t0 = time.monotonic()
+    portainer_disabled = is_feature_disabled(runtime_env, "GWORKER_INSTALL_PORTAINER")
     svc = runner(["systemctl", "is-active", "docker.service"], timeout=5.0)
     docker_state = svc.stdout.strip() or "unknown"
 
@@ -127,21 +172,41 @@ def collect_docker_portainer(runner: CommandRunner = run_readonly) -> CheckResul
         return CheckResult(
             id="gworker.docker_portainer",
             category="gworker",
-            title="Docker & Portainer CE",
+            title="Docker" if portainer_disabled else "Docker & Portainer CE",
             severity=Severity.YELLOW,
             summary=f"docker.service is {docker_state}",
-            details={"docker_service": docker_state, "portainer": None},
+            details={
+                "docker_service": docker_state,
+                "portainer": None,
+                "portainer_skipped": portainer_disabled,
+            },
             remediations=[
                 RemediationAction(
                     id="gworker-start-docker",
                     title="Start Docker Service",
-                    description="Starts docker.service so Portainer and containers can run.",
+                    description="Starts docker.service so containers can run.",
                     commands=["systemctl start docker.service"],
                     requires_root=True,
                     requires_snapper_checkpoint=False,
                     category="gworker",
                 )
             ],
+            duration_ms=ms,
+        )
+
+    if portainer_disabled:
+        ms = int((time.monotonic() - t0) * 1000)
+        return CheckResult(
+            id="gworker.docker_portainer",
+            category="gworker",
+            title="Docker",
+            severity=Severity.GREEN,
+            summary="Docker active (Portainer disabled)",
+            details={
+                "docker_service": docker_state,
+                "portainer": None,
+                "portainer_skipped": True,
+            },
             duration_ms=ms,
         )
 
@@ -227,11 +292,131 @@ def collect_docker_portainer(runner: CommandRunner = run_readonly) -> CheckResul
     )
 
 
+def _collect_optional_systemd_service(
+    runner: CommandRunner,
+    *,
+    runtime_env: dict[str, str] | None,
+    flag_key: str,
+    unit: str,
+    check_id: str,
+    title: str,
+    remediation_id: str,
+    remediation_title: str,
+    remediation_desc: str,
+) -> CheckResult | None:
+    """Monitor an optional gWorker systemd service only when enabled in runtime.env or loaded."""
+    if is_feature_disabled(runtime_env, flag_key):
+        return None
+    if is_unit_missing(runner, unit):
+        return None
+
+    explicitly_enabled = is_feature_enabled(runtime_env, flag_key)
+    t0 = time.monotonic()
+    act_res = runner(["systemctl", "is-active", unit], timeout=5.0)
+    en_res = runner(["systemctl", "is-enabled", unit], timeout=5.0)
+    ms = int((time.monotonic() - t0) * 1000)
+
+    active_state = act_res.stdout.strip() or "unknown"
+    enabled_state = en_res.stdout.strip() or "unknown"
+
+    # If runtime.env didn't opt into this feature, skip unless the unit is actively enabled/running
+    if not explicitly_enabled and active_state != "active" and enabled_state != "enabled":
+        return None
+
+    remediations: list[RemediationAction] = []
+    if active_state == "active":
+        severity = Severity.GREEN
+        summary = f"{unit} active ({enabled_state})"
+    elif active_state == "failed":
+        severity = Severity.RED
+        summary = f"{unit} failed ({enabled_state})"
+        remediations.append(
+            RemediationAction(
+                id=remediation_id,
+                title=remediation_title,
+                description=remediation_desc,
+                commands=[f"systemctl restart {unit}", f"systemctl status --no-pager {unit}"],
+                requires_root=True,
+                requires_snapper_checkpoint=False,
+                interactive_only=True,
+                category="gworker",
+            )
+        )
+    else:
+        severity = Severity.YELLOW
+        summary = f"{unit} is {active_state} ({enabled_state})"
+        remediations.append(
+            RemediationAction(
+                id=remediation_id,
+                title=remediation_title,
+                description=remediation_desc,
+                commands=[f"systemctl enable --now {unit}"],
+                requires_root=True,
+                requires_snapper_checkpoint=False,
+                category="gworker",
+            )
+        )
+
+    return CheckResult(
+        id=check_id,
+        category="gworker",
+        title=title,
+        severity=severity,
+        summary=summary,
+        details={
+            "unit": unit,
+            "active": active_state,
+            "enabled": enabled_state,
+            "flag": flag_key,
+        },
+        remediations=remediations,
+        duration_ms=ms,
+    )
+
+
+def collect_xchange_share(
+    runner: CommandRunner = run_readonly,
+    *,
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
+    return _collect_optional_systemd_service(
+        runner,
+        runtime_env=runtime_env,
+        flag_key="GWORKER_ENABLE_XCHANGE_SHARE",
+        unit="smb.service",
+        check_id="gworker.xchange_share",
+        title="Xchange LAN Share (SMB)",
+        remediation_id="gworker-start-smb",
+        remediation_title="Start Samba (smb.service)",
+        remediation_desc="Starts Samba so the ~/xchange LAN share is reachable.",
+    )
+
+
+def collect_local_llm(
+    runner: CommandRunner = run_readonly,
+    *,
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
+    return _collect_optional_systemd_service(
+        runner,
+        runtime_env=runtime_env,
+        flag_key="GWORKER_INSTALL_LOCAL_LLM",
+        unit="ollama.service",
+        check_id="gworker.local_llm",
+        title="Local LLM (Ollama)",
+        remediation_id="gworker-start-ollama",
+        remediation_title="Start Ollama Service",
+        remediation_desc="Starts ollama.service for local LLM inference.",
+    )
+
+
 def collect_gworker_update_timer(
     runner: CommandRunner = run_readonly,
     *,
     log_path: str | Path = "/var/log/gworker-update.log",
-) -> CheckResult:
+) -> CheckResult | None:
+    if is_unit_missing(runner, "gworker-update.timer"):
+        return None
     t0 = time.monotonic()
     t_active = runner(["systemctl", "is-active", "gworker-update.timer"], timeout=5.0)
     t_enabled = runner(["systemctl", "is-enabled", "gworker-update.timer"], timeout=5.0)
@@ -329,7 +514,10 @@ def collect_chrome_version(
     *,
     offline: bool = False,
     fetch_fn: Callable[[str], str] = default_http_get,
-) -> CheckResult:
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
+    if is_feature_disabled(runtime_env, "GWORKER_INSTALL_GOOGLE_CHROME"):
+        return None
     t0 = time.monotonic()
 
     installed: str | None = None
@@ -458,7 +646,10 @@ def collect_appima_status(
     *,
     offline: bool = False,
     appima_bin: str | None = None,
-) -> CheckResult:
+    runtime_env: dict[str, str] | None = None,
+) -> CheckResult | None:
+    if is_feature_disabled(runtime_env, "GWORKER_INSTALL_APPIMA"):
+        return None
     t0 = time.monotonic()
     binary = appima_bin if appima_bin is not None else find_appima_binary()
     if not binary:
@@ -560,13 +751,18 @@ def collect_gworker_category(
     runner: CommandRunner = run_readonly,
     offline: bool = False,
     config: JanitorConfig | None = None,
+    runtime_env: dict[str, str] | None = None,
 ) -> CategorySummary:
     _ = config
-    checks = [
-        collect_krdp_and_ufw(runner),
-        collect_docker_portainer(runner),
+    env = runtime_env if runtime_env is not None else load_runtime_env()
+    raw_checks: list[CheckResult | None] = [
+        collect_krdp_and_ufw(runner, runtime_env=env),
+        collect_docker_portainer(runner, runtime_env=env),
+        collect_xchange_share(runner, runtime_env=env),
+        collect_local_llm(runner, runtime_env=env),
         collect_gworker_update_timer(runner),
-        collect_chrome_version(runner, offline=offline),
-        collect_appima_status(runner, offline=offline),
+        collect_chrome_version(runner, offline=offline, runtime_env=env),
+        collect_appima_status(runner, offline=offline, runtime_env=env),
     ]
+    checks = [c for c in raw_checks if c is not None]
     return CategorySummary.from_checks("gworker", "gWorker Stack", checks)

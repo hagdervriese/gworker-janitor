@@ -11,12 +11,17 @@ from gworker_janitor.collectors.gworker import (
     collect_appima_status,
     collect_chrome_version,
     collect_docker_portainer,
+    collect_gworker_category,
     collect_gworker_update_timer,
     collect_krdp_and_ufw,
+    collect_local_llm,
+    collect_xchange_share,
 )
 from gworker_janitor.collectors.hardware import collect_nvme_health, collect_sensors
+from gworker_janitor.collectors.storage import collect_docker_storage
 from gworker_janitor.core.command import CommandResult
 from gworker_janitor.core.models import Severity
+from gworker_janitor.core.runtime_env import load_runtime_env, parse_runtime_env
 
 
 def _mock_runner(mapping: dict[tuple[str, ...], CommandResult]):
@@ -180,6 +185,159 @@ class TestGWorkerAndHardwareCollectors(unittest.TestCase):
             res = collect_nvme_health(runner, sys_nvme_dir=tmp)
             self.assertEqual(res.severity, Severity.GREEN)
             self.assertEqual(res.details["devices"][0]["smart"]["percentage_used"], 5)
+
+    def test_runtime_env_parsing_and_optional_flags_false_skip_checks(self) -> None:
+        raw = """
+        # gWorker runtime profile
+        GWORKER_INSTALL_DOCKER="false"
+        GWORKER_INSTALL_PORTAINER="false"
+        GWORKER_ENABLE_HEADLESS_RDP="false"
+        GWORKER_ENABLE_XCHANGE_SHARE="false"
+        GWORKER_INSTALL_LOCAL_LLM="false"
+        GWORKER_INSTALL_APPIMA="false"
+        """
+        env = parse_runtime_env(raw)
+        self.assertEqual(env["GWORKER_INSTALL_DOCKER"], "false")
+
+        called: list[tuple[str, ...]] = []
+
+        def tracking_runner(args, *, timeout=8.0, env_extra=None):
+            key = tuple(args)
+            called.append(key)
+            if key == ("systemctl", "is-active", "ufw.service"):
+                return CommandResult(list(args), 0, "active\n", "")
+            if key == ("systemctl", "is-enabled", "ufw.service"):
+                return CommandResult(list(args), 0, "enabled\n", "")
+            return CommandResult(list(args), 1, "", "unexpected")
+
+        # Docker, Portainer, Xchange, Local LLM, appima all skipped cleanly without calling systemctl/docker
+        self.assertIsNone(collect_docker_portainer(tracking_runner, runtime_env=env))
+        self.assertIsNone(collect_docker_storage(tracking_runner, runtime_env=env))
+        self.assertIsNone(collect_xchange_share(tracking_runner, runtime_env=env))
+        self.assertIsNone(collect_local_llm(tracking_runner, runtime_env=env))
+        self.assertIsNone(collect_appima_status(tracking_runner, runtime_env=env))
+        self.assertEqual(called, [])
+
+        # KRDP skipped, UFW still checked
+        krdp_ufw = collect_krdp_and_ufw(tracking_runner, runtime_env=env)
+        assert krdp_ufw is not None
+        self.assertEqual(krdp_ufw.severity, Severity.GREEN)
+        self.assertTrue(krdp_ufw.details["krdp_skipped"])
+        self.assertEqual(krdp_ufw.title, "Firewall (UFW)")
+        self.assertFalse(any("krdpserver" in " ".join(c) for c in called))
+
+    def test_docker_enabled_without_portainer(self) -> None:
+        env = {"GWORKER_INSTALL_DOCKER": "true", "GWORKER_INSTALL_PORTAINER": "false"}
+        runner = _mock_runner(
+            {
+                ("systemctl", "show", "-p", "LoadState", "--value", "docker.service"): CommandResult(
+                    [], 0, "loaded\n", ""
+                ),
+                ("systemctl", "is-active", "docker.service"): CommandResult([], 0, "active\n", ""),
+            }
+        )
+        res = collect_docker_portainer(runner, runtime_env=env)
+        assert res is not None
+        self.assertEqual(res.severity, Severity.GREEN)
+        self.assertTrue(res.details["portainer_skipped"])
+        self.assertEqual(res.title, "Docker")
+
+    def test_load_state_not_found_fallback_skips_missing_units(self) -> None:
+        # Empty runtime_env (missing file / missing keys) -> falls back to LoadState == not-found
+        runner = _mock_runner(
+            {
+                ("systemctl", "show", "-p", "LoadState", "--value", "docker.service"): CommandResult(
+                    [], 0, "not-found\n", ""
+                ),
+                ("systemctl", "show", "-p", "LoadState", "--value", "gworker-update.timer"): CommandResult(
+                    [], 0, "not-found\n", ""
+                ),
+                ("systemctl", "show", "-p", "LoadState", "--value", "smb.service"): CommandResult(
+                    [], 0, "not-found\n", ""
+                ),
+                ("systemctl", "show", "-p", "LoadState", "--value", "ollama.service"): CommandResult(
+                    [], 0, "not-found\n", ""
+                ),
+                (
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "-p",
+                    "LoadState",
+                    "--value",
+                    "app-org.kde.krdpserver.service",
+                ): CommandResult([], 0, "not-found\n", ""),
+                ("systemctl", "show", "-p", "LoadState", "--value", "ufw.service"): CommandResult(
+                    [], 0, "loaded\n", ""
+                ),
+                ("systemctl", "is-active", "ufw.service"): CommandResult([], 0, "active\n", ""),
+                ("systemctl", "is-enabled", "ufw.service"): CommandResult([], 0, "enabled\n", ""),
+            }
+        )
+        self.assertIsNone(collect_docker_portainer(runner, runtime_env={}))
+        self.assertIsNone(collect_docker_storage(runner, runtime_env={}))
+        self.assertIsNone(collect_gworker_update_timer(runner))
+        self.assertIsNone(collect_xchange_share(runner, runtime_env={}))
+        self.assertIsNone(collect_local_llm(runner, runtime_env={}))
+
+        krdp_ufw = collect_krdp_and_ufw(runner, runtime_env={})
+        assert krdp_ufw is not None
+        self.assertEqual(krdp_ufw.severity, Severity.GREEN)
+        self.assertTrue(krdp_ufw.details["krdp_skipped"])
+
+    def test_optional_xchange_and_local_llm_monitored_when_enabled(self) -> None:
+        env = {"GWORKER_ENABLE_XCHANGE_SHARE": "true", "GWORKER_INSTALL_LOCAL_LLM": "true"}
+        runner = _mock_runner(
+            {
+                ("systemctl", "show", "-p", "LoadState", "--value", "smb.service"): CommandResult(
+                    [], 0, "loaded\n", ""
+                ),
+                ("systemctl", "is-active", "smb.service"): CommandResult([], 0, "active\n", ""),
+                ("systemctl", "is-enabled", "smb.service"): CommandResult([], 0, "enabled\n", ""),
+                ("systemctl", "show", "-p", "LoadState", "--value", "ollama.service"): CommandResult(
+                    [], 0, "loaded\n", ""
+                ),
+                ("systemctl", "is-active", "ollama.service"): CommandResult([], 3, "inactive\n", ""),
+                ("systemctl", "is-enabled", "ollama.service"): CommandResult([], 0, "enabled\n", ""),
+            }
+        )
+        smb = collect_xchange_share(runner, runtime_env=env)
+        assert smb is not None
+        self.assertEqual(smb.severity, Severity.GREEN)
+
+        llm = collect_local_llm(runner, runtime_env=env)
+        assert llm is not None
+        self.assertEqual(llm.severity, Severity.YELLOW)
+        self.assertEqual(llm.remediations[0].commands, ["systemctl enable --now ollama.service"])
+
+    def test_load_runtime_env_missing_file_returns_empty(self) -> None:
+        self.assertEqual(load_runtime_env("/nonexistent/gworker/runtime.env"), {})
+
+    def test_gworker_category_omits_disabled_services(self) -> None:
+        env = {
+            "GWORKER_INSTALL_DOCKER": "false",
+            "GWORKER_INSTALL_PORTAINER": "false",
+            "GWORKER_ENABLE_HEADLESS_RDP": "false",
+            "GWORKER_ENABLE_XCHANGE_SHARE": "false",
+            "GWORKER_INSTALL_LOCAL_LLM": "false",
+            "GWORKER_INSTALL_APPIMA": "false",
+            "GWORKER_INSTALL_GOOGLE_CHROME": "false",
+        }
+        runner = _mock_runner(
+            {
+                ("systemctl", "show", "-p", "LoadState", "--value", "ufw.service"): CommandResult(
+                    [], 0, "loaded\n", ""
+                ),
+                ("systemctl", "is-active", "ufw.service"): CommandResult([], 0, "active\n", ""),
+                ("systemctl", "is-enabled", "ufw.service"): CommandResult([], 0, "enabled\n", ""),
+                ("systemctl", "show", "-p", "LoadState", "--value", "gworker-update.timer"): CommandResult(
+                    [], 0, "not-found\n", ""
+                ),
+            }
+        )
+        cat = collect_gworker_category(runner=runner, offline=True, runtime_env=env)
+        self.assertEqual([c.id for c in cat.checks], ["gworker.krdp_ufw"])
+        self.assertEqual(cat.severity, Severity.GREEN)
 
 
 if __name__ == "__main__":

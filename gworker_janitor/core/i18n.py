@@ -94,6 +94,8 @@ _CATALOG: dict[str, dict[str, str]] = {
         "chk.storage.docker": "Docker Storage",
         "chk.gworker.krdp_ufw": "KRDP & Firewall (UFW)",
         "chk.gworker.docker_portainer": "Docker & Portainer CE",
+        "chk.gworker.xchange_share": "Xchange LAN Share (SMB)",
+        "chk.gworker.local_llm": "Local LLM (Ollama)",
         "chk.gworker.update_timer": "gWorker Update Timer",
         "chk.gworker.chrome": "Google Chrome",
         "chk.gworker.appima": "appima Portable Apps",
@@ -261,6 +263,8 @@ _CATALOG: dict[str, dict[str, str]] = {
         "chk.storage.docker": "Docker-Speicher",
         "chk.gworker.krdp_ufw": "KRDP & Firewall (UFW)",
         "chk.gworker.docker_portainer": "Docker & Portainer CE",
+        "chk.gworker.xchange_share": "Xchange-LAN-Freigabe (SMB)",
+        "chk.gworker.local_llm": "Lokales LLM (Ollama)",
         "chk.gworker.update_timer": "gWorker-Update-Timer",
         "chk.gworker.chrome": "Google Chrome",
         "chk.gworker.appima": "appima Portable Apps",
@@ -422,6 +426,10 @@ def tr_category(category_id: str, fallback: str, *, lang: str | None = None) -> 
 
 
 def tr_check(check_id: str, fallback: str, *, lang: str | None = None) -> str:
+    if check_id == "gworker.krdp_ufw" and fallback == "Firewall (UFW)":
+        return "Firewall (UFW)"
+    if check_id == "gworker.docker_portainer" and fallback == "Docker":
+        return "Docker"
     key = f"chk.{check_id}"
     translated = tr(key, lang=lang)
     return fallback if translated == key else translated
@@ -542,17 +550,32 @@ def tr_check_summary(check: Any, *, lang: str | None = None) -> str:
     if cid == "gworker.krdp_ufw" and "ufw_active" in d:
         ufw_st = "aktiv" if d["ufw_active"] == "active" else d["ufw_active"]
         krdp_st = "aktiv" if d.get("krdp_active") == "active" else d.get("krdp_active", "?")
+        if d.get("krdp_skipped"):
+            if d["ufw_active"] != "active":
+                return f"Firewall ufw.service ist {ufw_st}"
+            return f"ufw {ufw_st}"
+        if d.get("ufw_skipped"):
+            return f"KRDP {krdp_st}"
         if d["ufw_active"] != "active":
             return f"Firewall ufw.service ist {ufw_st} (KRDP: {krdp_st})"
         return f"ufw {ufw_st}, KRDP {krdp_st}"
 
     if cid == "gworker.docker_portainer" and d.get("docker_service") == "active":
+        if d.get("portainer_skipped"):
+            return "Docker aktiv (Portainer deaktiviert)"
         portainer = d.get("portainer")
         if isinstance(portainer, dict):
             st = portainer.get("state", "")
             if str(st).lower() == "running":
                 return f"Docker aktiv; Portainer läuft ({portainer.get('status', '')})"
             return f"Docker aktiv; Portainer-Status: {st}"
+
+    if cid in ("gworker.xchange_share", "gworker.local_llm") and "unit" in d:
+        unit = d["unit"]
+        st = d.get("active", "?")
+        if st == "active":
+            return f"{unit} aktiv"
+        return f"{unit} ist {st}"
 
     if cid == "gworker.update_timer" and d.get("timer_active") == "active":
         if d.get("last_result") in ("", "success"):
