@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 
+from datetime import datetime
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -23,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gworker_janitor.collectors.system import format_journal_errors_txt, matches_ignore_pattern
 from gworker_janitor.core.i18n import tr, tr_category, tr_check, tr_check_summary, tr_severity
 from gworker_janitor.core.models import CategorySummary, CheckResult, RemediationAction, Severity
 from gworker_janitor.gui.theme import is_dark_palette, severity_colors, severity_dot_color
@@ -200,13 +206,19 @@ class JournalIgnoreDialog(QDialog):
         self,
         active_errors: list[dict[str, object]],
         current_patterns: list[str],
+        *,
+        hostname: str = "",
+        kernel: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("ign.title"))
         self.resize(700, 540)
 
+        self._all_active_errors: list[dict[str, object]] = list(active_errors)
         self._patterns: list[str] = list(current_patterns)
+        self._hostname = hostname
+        self._kernel = kernel
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -215,24 +227,20 @@ class JournalIgnoreDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
-        # Active deduplicated boot errors
-        layout.addWidget(QLabel(f"<b>{tr('ign.active_heading')}</b>"))
+        # Active deduplicated boot errors + Export .txt button
+        active_head = QHBoxLayout()
+        active_head.addWidget(QLabel(f"<b>{tr('ign.active_heading')}</b>"), 1)
+        self._export_btn = QPushButton(tr("ign.export_btn"))
+        self._export_btn.clicked.connect(self._export_active_errors)
+        active_head.addWidget(self._export_btn)
+        layout.addLayout(active_head)
+
         self._active_list = QListWidget()
         self._active_list.setMaximumHeight(170)
-        if not active_errors:
-            empty_item = QListWidgetItem(tr("ign.active_empty"))
-            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._active_list.addItem(empty_item)
-        else:
-            for item in active_errors:
-                msg = str(item.get("message", "")).strip()
-                cnt = int(item.get("count", 1))
-                li = QListWidgetItem(f"({cnt}×) {msg}")
-                li.setData(Qt.ItemDataRole.UserRole, msg)
-                self._active_list.addItem(li)
         self._active_list.itemClicked.connect(self._on_active_clicked)
         self._active_list.itemDoubleClicked.connect(self._on_active_double_clicked)
         layout.addWidget(self._active_list)
+        self._refresh_active_list()
 
         # Editable pattern input + Add button
         layout.addWidget(QLabel(f"<b>{tr('ign.pattern_label')}</b>"))
@@ -276,6 +284,64 @@ class JournalIgnoreDialog(QDialog):
     def patterns(self) -> list[str]:
         return list(self._patterns)
 
+    def remaining_active_errors(self) -> list[dict[str, object]]:
+        """Return active errors not matched by the current in-dialog ignore patterns."""
+        return [
+            item
+            for item in self._all_active_errors
+            if not matches_ignore_pattern(str(item.get("message", "")), self._patterns)
+        ]
+
+    def _refresh_active_list(self) -> None:
+        self._active_list.clear()
+        remaining = self.remaining_active_errors()
+        self._export_btn.setEnabled(bool(remaining))
+        if not remaining:
+            empty_item = QListWidgetItem(tr("ign.active_empty"))
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._active_list.addItem(empty_item)
+            return
+        for item in remaining:
+            msg = str(item.get("message", "")).strip()
+            cnt = int(item.get("count", 1))
+            li = QListWidgetItem(f"({cnt}×) {msg}")
+            li.setData(Qt.ItemDataRole.UserRole, msg)
+            self._active_list.addItem(li)
+
+    def _export_active_errors(self) -> None:
+        remaining = self.remaining_active_errors()
+        if not remaining:
+            return
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        default_path = str(Path.home() / f"journal-errors-{stamp}.txt")
+        selected_path, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("ign.export_title"),
+            default_path,
+            tr("ign.export_filter"),
+        )
+        if not selected_path:
+            return
+        content = format_journal_errors_txt(
+            remaining,
+            hostname=self._hostname,
+            kernel=self._kernel,
+        )
+        try:
+            Path(selected_path).write_text(content, encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                tr("ign.export_err_title"),
+                tr("ign.export_err_body", err=str(exc)),
+            )
+            return
+        QMessageBox.information(
+            self,
+            tr("ign.export_ok_title"),
+            tr("ign.export_ok_body", count=len(remaining), path=selected_path),
+        )
+
     def _on_active_clicked(self, item: QListWidgetItem) -> None:
         msg = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(msg, str) and msg:
@@ -293,6 +359,7 @@ class JournalIgnoreDialog(QDialog):
         if pat not in self._patterns:
             self._patterns.append(pat)
             self._refresh_saved_list()
+            self._refresh_active_list()
         self._pattern_input.clear()
 
     def _remove_selected(self) -> None:
@@ -306,6 +373,7 @@ class JournalIgnoreDialog(QDialog):
         }
         self._patterns = [p for p in self._patterns if p not in to_remove]
         self._refresh_saved_list()
+        self._refresh_active_list()
 
     def _refresh_saved_list(self) -> None:
         self._saved_list.clear()

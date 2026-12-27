@@ -381,6 +381,8 @@ class MainWindow(QMainWindow):
         dlg = JournalIgnoreDialog(
             active_errors=active_errors,
             current_patterns=self._config.journal_ignore_patterns,
+            hostname=self._report.hostname if self._report else "",
+            kernel=self._report.kernel if self._report else "",
             parent=self,
         )
         if dlg.exec() != JournalIgnoreDialog.DialogCode.Accepted:

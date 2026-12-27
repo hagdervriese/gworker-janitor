@@ -16,6 +16,7 @@ from gworker_janitor.collectors.storage import (
 from gworker_janitor.collectors.system import (
     collect_failed_units,
     collect_journal_errors,
+    format_journal_errors_txt,
 )
 from gworker_janitor.core.command import CommandResult
 from gworker_janitor.core.config import JanitorConfig
@@ -131,6 +132,24 @@ class TestSystemAndStorageCollectors(unittest.TestCase):
         self.assertEqual(res_all.details["ignored_lines"], 4)
         self.assertIn("(4 ignored)", res_all.summary)
         self.assertEqual(res_all.remediations, [])
+
+    def test_format_journal_errors_txt(self) -> None:
+        txt = format_journal_errors_txt(
+            [
+                {
+                    "count": 10,
+                    "message": "p5-droid-install-kernel[*]: fatal: bad rev",
+                    "sample": "2026-12-27T08:22:00+0100 Workstation p5-droid-install-kernel[123]: fatal: bad rev",
+                }
+            ],
+            hostname="Workstation",
+            kernel="6.18.70-1-lts",
+            timestamp="2026-12-27T10:00:00+00:00",
+        )
+        self.assertIn("Workstation (6.18.70-1-lts)", txt)
+        self.assertIn("1 unique error(s), 10 total line(s)", txt)
+        self.assertIn("[1] (10x) p5-droid-install-kernel[*]: fatal: bad rev", txt)
+        self.assertIn("Sample: 2026-12-27T08:22:00+0100", txt)
 
     def test_disk_usage_thresholds(self) -> None:
         def fake_statvfs(path: str):

@@ -11,6 +11,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime, timezone
 
 from gworker_janitor.core.command import CommandRunner, run_readonly
 from gworker_janitor.core.config import JanitorConfig
@@ -284,6 +285,35 @@ def collect_journal_errors(
         remediations=remediations,
         duration_ms=ms,
     )
+
+
+def format_journal_errors_txt(
+    active_errors: Sequence[dict[str, object]],
+    *,
+    hostname: str = "",
+    kernel: str = "",
+    timestamp: str | None = None,
+) -> str:
+    """Format active deduplicated boot journal errors as a clean plain-text report."""
+    ts = timestamp or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    total_occurrences = sum(int(item.get("count", 1)) for item in active_errors)
+    header_host = f" — {hostname} ({kernel})" if hostname and kernel else (f" — {hostname}" if hostname else "")
+    lines = [
+        f"gWorker Janitor — Active Boot Journal Errors{header_host}",
+        f"Exported: {ts}",
+        f"Summary : {len(active_errors)} unique error(s), {total_occurrences} total line(s)",
+        "=" * 78,
+        "",
+    ]
+    for idx, item in enumerate(active_errors, start=1):
+        cnt = int(item.get("count", 1))
+        msg = str(item.get("message", "")).strip()
+        sample = str(item.get("sample", "")).strip()
+        lines.append(f"[{idx}] ({cnt}x) {msg}")
+        if sample and sample != msg:
+            lines.append(f"    Sample: {sample}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def collect_system_category(
