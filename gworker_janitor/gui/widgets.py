@@ -13,7 +13,11 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -47,11 +51,13 @@ class CheckRowWidget(QFrame):
     """Clickable accordion check entry: click to toggle details, click another to switch."""
 
     clicked = Signal(object)  # emits self
+    manage_ignores_requested = Signal()
 
     def __init__(self, check: CheckResult, dark: bool, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.check = check
         self._expanded = False
+        self._manage_ignores_btn: QPushButton | None = None
         self.setObjectName("CheckRow")
         self.setProperty("expanded", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -102,6 +108,15 @@ class CheckRowWidget(QFrame):
             self._details_box.setPlainText(tr("gui.no_extra_details"))
         outer.addWidget(self._details_box)
 
+        # Inline button inside expanded Boot Journal Errors row to manage ignore list
+        if check.id == "system.journal_errors":
+            btn = QPushButton(tr("gui.manage_ignores"))
+            btn.setCursor(Qt.CursorShape.ArrowCursor)
+            btn.setVisible(False)
+            btn.clicked.connect(self.manage_ignores_requested.emit)
+            self._manage_ignores_btn = btn
+            outer.addWidget(btn)
+
     @property
     def is_expanded(self) -> bool:
         return self._expanded
@@ -111,6 +126,8 @@ class CheckRowWidget(QFrame):
             return
         self._expanded = expanded
         self._details_box.setVisible(expanded)
+        if self._manage_ignores_btn is not None:
+            self._manage_ignores_btn.setVisible(expanded)
         self._chevron.setText("▾" if expanded else "▸")
         self.setProperty("expanded", expanded)
         # Refresh QSS border/background for [expanded="true"] property
@@ -121,11 +138,21 @@ class CheckRowWidget(QFrame):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
-            # Ignore clicks inside the text box so users can select/copy details freely
-            if not (self._details_box.isVisible() and self._details_box.geometry().contains(event.position().toPoint())):
-                self.clicked.emit(self)
-                event.accept()
+            pt = event.position().toPoint()
+            # Ignore clicks inside the text box or inline button
+            if self._details_box.isVisible() and self._details_box.geometry().contains(pt):
+                super().mouseReleaseEvent(event)
                 return
+            if (
+                self._manage_ignores_btn is not None
+                and self._manage_ignores_btn.isVisible()
+                and self._manage_ignores_btn.geometry().contains(pt)
+            ):
+                super().mouseReleaseEvent(event)
+                return
+            self.clicked.emit(self)
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
 
@@ -133,6 +160,7 @@ class HealthCard(QFrame):
     """Minimalist health card designed to read cleanly inside the 1/3 results overview pane."""
 
     row_clicked = Signal(object)  # forwards CheckRowWidget
+    manage_ignores_requested = Signal()
 
     def __init__(self, category: CategorySummary, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -160,8 +188,144 @@ class HealthCard(QFrame):
         for chk in category.checks:
             row = CheckRowWidget(chk, dark, self)
             row.clicked.connect(self.row_clicked.emit)
+            row.manage_ignores_requested.connect(self.manage_ignores_requested.emit)
             self.rows.append(row)
             root.addWidget(row)
+
+
+class JournalIgnoreDialog(QDialog):
+    """User-managed dialog for ignoring known harmless boot journal error patterns."""
+
+    def __init__(
+        self,
+        active_errors: list[dict[str, object]],
+        current_patterns: list[str],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("ign.title"))
+        self.resize(700, 540)
+
+        self._patterns: list[str] = list(current_patterns)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        intro = QLabel(tr("ign.intro"))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        # Active deduplicated boot errors
+        layout.addWidget(QLabel(f"<b>{tr('ign.active_heading')}</b>"))
+        self._active_list = QListWidget()
+        self._active_list.setMaximumHeight(170)
+        if not active_errors:
+            empty_item = QListWidgetItem(tr("ign.active_empty"))
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._active_list.addItem(empty_item)
+        else:
+            for item in active_errors:
+                msg = str(item.get("message", "")).strip()
+                cnt = int(item.get("count", 1))
+                li = QListWidgetItem(f"({cnt}×) {msg}")
+                li.setData(Qt.ItemDataRole.UserRole, msg)
+                self._active_list.addItem(li)
+        self._active_list.itemClicked.connect(self._on_active_clicked)
+        self._active_list.itemDoubleClicked.connect(self._on_active_double_clicked)
+        layout.addWidget(self._active_list)
+
+        # Editable pattern input + Add button
+        layout.addWidget(QLabel(f"<b>{tr('ign.pattern_label')}</b>"))
+        add_row = QHBoxLayout()
+        self._pattern_input = QLineEdit()
+        self._pattern_input.setClearButtonEnabled(True)
+        self._pattern_input.setPlaceholderText(tr("ign.pattern_placeholder"))
+        self._pattern_input.returnPressed.connect(self._add_pattern)
+        add_row.addWidget(self._pattern_input, 1)
+
+        self._add_btn = QPushButton(tr("ign.add_btn"))
+        self._add_btn.clicked.connect(self._add_pattern)
+        add_row.addWidget(self._add_btn)
+        layout.addLayout(add_row)
+
+        # Saved ignore patterns list + Remove button
+        saved_head = QHBoxLayout()
+        saved_head.addWidget(QLabel(f"<b>{tr('ign.saved_heading')}</b>"), 1)
+        self._remove_btn = QPushButton(tr("ign.remove_btn"))
+        self._remove_btn.setEnabled(False)
+        self._remove_btn.clicked.connect(self._remove_selected)
+        saved_head.addWidget(self._remove_btn)
+        layout.addLayout(saved_head)
+
+        self._saved_list = QListWidget()
+        self._saved_list.itemSelectionChanged.connect(self._sync_remove_btn)
+        layout.addWidget(self._saved_list, 1)
+        self._refresh_saved_list()
+
+        # Save & Close / Cancel buttons
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_btn.setText(tr("ign.close_btn"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @property
+    def patterns(self) -> list[str]:
+        return list(self._patterns)
+
+    def _on_active_clicked(self, item: QListWidgetItem) -> None:
+        msg = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(msg, str) and msg:
+            self._pattern_input.setText(msg)
+
+    def _on_active_double_clicked(self, item: QListWidgetItem) -> None:
+        self._on_active_clicked(item)
+        self._pattern_input.setFocus()
+        self._pattern_input.selectAll()
+
+    def _add_pattern(self) -> None:
+        pat = self._pattern_input.text().strip()
+        if not pat:
+            return
+        if pat not in self._patterns:
+            self._patterns.append(pat)
+            self._refresh_saved_list()
+        self._pattern_input.clear()
+
+    def _remove_selected(self) -> None:
+        selected = self._saved_list.selectedItems()
+        if not selected:
+            return
+        to_remove = {
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in selected
+            if isinstance(item.data(Qt.ItemDataRole.UserRole), str)
+        }
+        self._patterns = [p for p in self._patterns if p not in to_remove]
+        self._refresh_saved_list()
+
+    def _refresh_saved_list(self) -> None:
+        self._saved_list.clear()
+        if not self._patterns:
+            empty_item = QListWidgetItem(tr("ign.saved_empty"))
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._saved_list.addItem(empty_item)
+        else:
+            for pat in self._patterns:
+                li = QListWidgetItem(pat)
+                li.setData(Qt.ItemDataRole.UserRole, pat)
+                self._saved_list.addItem(li)
+        self._sync_remove_btn()
+
+    def _sync_remove_btn(self) -> None:
+        has_real_selection = any(
+            isinstance(item.data(Qt.ItemDataRole.UserRole), str)
+            for item in self._saved_list.selectedItems()
+        )
+        self._remove_btn.setEnabled(has_real_selection)
 
 
 class RemediationDialog(QDialog):

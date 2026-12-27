@@ -90,6 +90,47 @@ class TestSystemAndStorageCollectors(unittest.TestCase):
         self.assertEqual(res.severity, Severity.YELLOW)
         self.assertEqual(res.details["total_lines"], 4)
         self.assertEqual(res.details["unique_count"], 2)
+        self.assertEqual(res.details["ignored_lines"], 0)
+
+    def test_journal_errors_ignore_patterns_substring_and_regex(self) -> None:
+        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "short-iso", "-n", "500")
+        out = (
+            "2026-12-27T08:18:57+0100 Workstation kernel: amdgpu: Unsupported screen format RA24\n"
+            "2026-12-27T08:19:12+0100 Workstation kernel: amdgpu: Unsupported screen format RA24\n"
+            "2026-12-27T08:22:00+0100 Workstation p5-droid-install-kernel[123]: fatal: bad rev\n"
+            "2026-12-27T08:25:00+0100 Workstation nvme0[1]: Real hardware error\n"
+        )
+        runner = _mock_runner({cmd: CommandResult(list(cmd), 0, out, "")})
+
+        # Partial ignore: 3 lines ignored, 1 real error stays active (YELLOW)
+        cfg_partial = JanitorConfig(
+            journal_ignore_patterns=[
+                "unsupported screen format ra24",
+                "re:^p5-droid-install-",
+                "re:[invalid-regex(",  # must not crash
+            ]
+        )
+        res_partial = collect_journal_errors(runner, config=cfg_partial)
+        self.assertEqual(res_partial.severity, Severity.YELLOW)
+        self.assertEqual(res_partial.details["total_lines"], 1)
+        self.assertEqual(res_partial.details["unique_count"], 1)
+        self.assertEqual(res_partial.details["ignored_lines"], 3)
+        self.assertIn("(3 ignored)", res_partial.summary)
+
+        # All ignored -> GREEN with ignored count reported
+        cfg_all = JanitorConfig(
+            journal_ignore_patterns=[
+                "Unsupported screen format RA24",
+                "p5-droid-install-",
+                "Real hardware error",
+            ]
+        )
+        res_all = collect_journal_errors(runner, config=cfg_all)
+        self.assertEqual(res_all.severity, Severity.GREEN)
+        self.assertEqual(res_all.details["total_lines"], 0)
+        self.assertEqual(res_all.details["ignored_lines"], 4)
+        self.assertIn("(4 ignored)", res_all.summary)
+        self.assertEqual(res_all.remediations, [])
 
     def test_disk_usage_thresholds(self) -> None:
         def fake_statvfs(path: str):

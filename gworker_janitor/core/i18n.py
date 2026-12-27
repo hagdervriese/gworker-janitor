@@ -117,6 +117,30 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.details_hide": "Hide",
         "gui.click_for_details": "Click to expand details",
         "gui.no_extra_details": "No additional details for this check.",
+        "gui.manage_ignores": "Manage Ignored Errors…",
+        # Journal Ignore Dialog
+        "ign.title": "Journal Error Ignore List — gWorker Janitor",
+        "ign.intro": (
+            "Ignore known harmless boot journal messages so they do not trigger Yellow/Red alerts. "
+            "Ignored lines are still counted in the summary. Patterns match case-insensitive substrings "
+            "(or regex when prefixed with `re:`)."
+        ),
+        "ign.active_heading": "Active Boot Errors (click an entry to pre-fill pattern):",
+        "ign.active_empty": "No active boot journal errors right now.",
+        "ign.pattern_label": "Pattern to ignore:",
+        "ign.pattern_placeholder": "e.g. Unsupported screen format RA24  or  p5-droid-install-",
+        "ign.add_btn": "Add Pattern",
+        "ign.saved_heading": "Saved Ignore Patterns:",
+        "ign.saved_empty": "No ignore patterns configured yet.",
+        "ign.remove_btn": "Remove Selected",
+        "ign.close_btn": "Save & Close",
+        "ign.status_updated": "Updated journal ignore list ({count} pattern(s)). Re-scanning...",
+        # CLI ignore messages
+        "cli.ignore_empty": "No journal ignore patterns configured.",
+        "cli.ignore_added": "Added journal ignore pattern: {pattern}",
+        "cli.ignore_exists": "Pattern already in ignore list: {pattern}",
+        "cli.ignore_removed": "Removed journal ignore pattern: {pattern}",
+        "cli.ignore_not_found": "Pattern not found: {pattern}",
         # GUI Co-Pilot Panel
         "gui.copilot_title": "Janitor Co-Pilot (agy)",
         "gui.agy_ready": "agy ready",
@@ -253,6 +277,30 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.details_hide": "Ausblenden",
         "gui.click_for_details": "Klicken für Details",
         "gui.no_extra_details": "Keine weiteren Details für diese Prüfung.",
+        "gui.manage_ignores": "Ignorierliste verwalten…",
+        # Journal Ignore Dialog
+        "ign.title": "Journal-Fehler Ignorierliste — gWorker Janitor",
+        "ign.intro": (
+            "Blende bekannte harmlose Boot-Journal-Meldungen aus, damit sie keine Gelb-/Rot-Warnungen auslösen. "
+            "Ignorierte Zeilen werden weiterhin als Zahl angezeigt. Muster passen als Groß-/Kleinschreibung-unabhängige "
+            "Teilzeichenkette (oder Regex mit Präfix `re:`)."
+        ),
+        "ign.active_heading": "Aktive Boot-Fehler (Eintrag anklicken, um Muster vorzufüllen):",
+        "ign.active_empty": "Derzeit keine aktiven Boot-Journal-Fehler.",
+        "ign.pattern_label": "Zu ignorierendes Muster:",
+        "ign.pattern_placeholder": "z. B. Unsupported screen format RA24  oder  p5-droid-install-",
+        "ign.add_btn": "Muster hinzufügen",
+        "ign.saved_heading": "Gespeicherte Ignorier-Muster:",
+        "ign.saved_empty": "Noch keine Ignorier-Muster eingerichtet.",
+        "ign.remove_btn": "Auswahl entfernen",
+        "ign.close_btn": "Speichern & Schließen",
+        "ign.status_updated": "Journal-Ignorierliste aktualisiert ({count} Muster). Scanne neu...",
+        # CLI ignore messages
+        "cli.ignore_empty": "Keine Journal-Ignoriermuster eingerichtet.",
+        "cli.ignore_added": "Journal-Ignoriermuster hinzugefügt: {pattern}",
+        "cli.ignore_exists": "Muster ist bereits in der Ignorierliste: {pattern}",
+        "cli.ignore_removed": "Journal-Ignoriermuster entfernt: {pattern}",
+        "cli.ignore_not_found": "Muster nicht gefunden: {pattern}",
         # GUI Co-Pilot Panel
         "gui.copilot_title": "Janitor Co-Pilot (agy)",
         "gui.agy_ready": "agy bereit",
@@ -446,9 +494,15 @@ def tr_check_summary(check: Any, *, lang: str | None = None) -> str:
     if cid == "system.journal_errors" and "total_lines" in d:
         total = int(d["total_lines"])
         uniq = int(d.get("unique_count", 0))
+        ignored = int(d.get("ignored_lines") or 0)
         if total == 0:
+            if ignored > 0:
+                return f"Keine aktiven Fehler im Journal seit Systemstart ({ignored} ignoriert)"
             return "Keine Fehler-Einträge im Journal seit Systemstart"
-        return f"{total} Fehlerzeile{'n' if total != 1 else ''} ({uniq} eindeutig) seit Systemstart"
+        base = f"{total} Fehlerzeile{'n' if total != 1 else ''} ({uniq} eindeutig) seit Systemstart"
+        if ignored > 0:
+            return f"{base} ({ignored} ignoriert)"
+        return base
 
     if cid == "storage.btrfs" and "allocated_percent" in d:
         return (

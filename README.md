@@ -79,6 +79,11 @@ python3 -m gworker_janitor service enable daily   # or: weekly
 python3 -m gworker_janitor service status
 python3 -m gworker_janitor service disable
 
+# Manage user-defined boot journal ignore patterns (substring or re:<regex>)
+python3 -m gworker_janitor ignore list
+python3 -m gworker_janitor ignore add "Unsupported screen format RA24"
+python3 -m gworker_janitor ignore remove 1
+
 # Launch Qt 6 Command Center GUI (requires PySide6 / Arch `pyside6`)
 python3 -m gworker_janitor gui
 ```

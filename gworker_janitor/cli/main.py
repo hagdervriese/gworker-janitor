@@ -25,7 +25,7 @@ from gworker_janitor.ai.agy_client import (
     run_agy_triage,
 )
 from gworker_janitor.collectors.runner import run_full_scan
-from gworker_janitor.core.config import load_config
+from gworker_janitor.core.config import load_config, save_config
 from gworker_janitor.core.i18n import (
     VALID_LANGUAGE_PREFS,
     set_language,
@@ -252,6 +252,46 @@ def _cmd_service(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_ignore(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    action = args.ignore_action
+    if action == "list":
+        if not cfg.journal_ignore_patterns:
+            print(tr("cli.ignore_empty"))
+            return 0
+        for idx, pat in enumerate(cfg.journal_ignore_patterns, start=1):
+            print(f"  {idx}. {pat}")
+        return 0
+    if action == "add":
+        pat = args.pattern.strip()
+        if not pat:
+            return 1
+        if pat in cfg.journal_ignore_patterns:
+            print(tr("cli.ignore_exists", pattern=pat))
+            return 0
+        cfg.journal_ignore_patterns.append(pat)
+        save_config(cfg)
+        print(tr("cli.ignore_added", pattern=pat))
+        return 0
+    if action == "remove":
+        target = args.target.strip()
+        removed: str | None = None
+        if target.isdigit():
+            idx = int(target) - 1
+            if 0 <= idx < len(cfg.journal_ignore_patterns):
+                removed = cfg.journal_ignore_patterns.pop(idx)
+        elif target in cfg.journal_ignore_patterns:
+            cfg.journal_ignore_patterns.remove(target)
+            removed = target
+        if removed is None:
+            print(tr("cli.ignore_not_found", pattern=target), file=sys.stderr)
+            return 1
+        save_config(cfg)
+        print(tr("cli.ignore_removed", pattern=removed))
+        return 0
+    return 1
+
+
 def _cmd_gui(_args: argparse.Namespace) -> int:
     try:
         from gworker_janitor.gui.app import main as gui_main
@@ -331,6 +371,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_en.add_argument("schedule", choices=["daily", "weekly"], default="daily", nargs="?")
     svc_sub.add_parser("disable", help="Disable and remove background watcher timer")
 
+    # ignore
+    p_ign = sub.add_parser("ignore", help="Manage ignored boot journal error patterns")
+    ign_sub = p_ign.add_subparsers(dest="ignore_action", required=True)
+    ign_sub.add_parser("list", help="List configured journal ignore patterns")
+    p_ign_add = ign_sub.add_parser("add", help="Add a substring (or re:<regex>) ignore pattern")
+    p_ign_add.add_argument("pattern", help="Substring or re:<regex> to ignore")
+    p_ign_rm = ign_sub.add_parser("remove", help="Remove an ignore pattern by number or exact text")
+    p_ign_rm.add_argument("target", help="1-based index from `ignore list` or exact pattern")
+
     return parser
 
 
@@ -365,5 +414,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "open-agy": _cmd_open_agy,
         "watch": _cmd_watch,
         "service": _cmd_service,
+        "ignore": _cmd_ignore,
     }
     return dispatch[args.command](args)

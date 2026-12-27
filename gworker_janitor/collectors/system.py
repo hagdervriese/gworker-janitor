@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
+from collections.abc import Sequence
 
 from gworker_janitor.core.command import CommandRunner, run_readonly
 from gworker_janitor.core.config import JanitorConfig
@@ -118,21 +119,58 @@ _JOURNAL_PREFIX_RE = re.compile(
 )
 
 
-def parse_journal_errors(stdout: str, *, max_groups: int = 10) -> dict[str, object]:
-    """Group and deduplicate error lines from `journalctl -b -p err`."""
+def matches_ignore_pattern(message: str, patterns: Sequence[str]) -> bool:
+    """Return True if a normalized journal error message matches any user ignore rule.
+
+    Rules are case-insensitive substrings by default, or regexes when prefixed with `re:`.
+    """
+    low_msg = message.lower()
+    for raw_pat in patterns:
+        pat = raw_pat.strip()
+        if not pat:
+            continue
+        if pat.lower().startswith("re:"):
+            expr = pat[3:].strip()
+            if not expr:
+                continue
+            try:
+                if re.search(expr, message, re.IGNORECASE):
+                    return True
+            except re.error:
+                continue
+        elif pat.lower() in low_msg:
+            return True
+    return False
+
+
+def parse_journal_errors(
+    stdout: str,
+    *,
+    max_groups: int = 25,
+    ignore_patterns: Sequence[str] = (),
+) -> dict[str, object]:
+    """Group and deduplicate error lines from `journalctl -b -p err`, filtering ignored patterns."""
     total_lines = 0
+    ignored_lines = 0
     counts: Counter[str] = Counter()
+    ignored_counts: Counter[str] = Counter()
     samples: dict[str, str] = {}
 
     for raw in stdout.splitlines():
         line = raw.strip()
         if not line or line.startswith("-- "):
             continue
-        total_lines += 1
         match = _JOURNAL_PREFIX_RE.match(line)
         body = match.group(1) if match else line
         # Normalize PIDs so identical messages collapse cleanly
         normalized = re.sub(r"\[\d+\]:", "[*]:", body)
+
+        if ignore_patterns and matches_ignore_pattern(normalized, ignore_patterns):
+            ignored_lines += 1
+            ignored_counts[normalized] += 1
+            continue
+
+        total_lines += 1
         counts[normalized] += 1
         if normalized not in samples:
             samples[normalized] = line
@@ -144,6 +182,8 @@ def parse_journal_errors(stdout: str, *, max_groups: int = 10) -> dict[str, obje
     return {
         "total_lines": total_lines,
         "unique_count": len(counts),
+        "ignored_lines": ignored_lines,
+        "ignored_unique_count": len(ignored_counts),
         "top_errors": top,
     }
 
@@ -183,17 +223,25 @@ def collect_journal_errors(
             duration_ms=ms,
         )
 
-    parsed = parse_journal_errors(res.stdout)
+    parsed = parse_journal_errors(
+        res.stdout,
+        ignore_patterns=cfg.journal_ignore_patterns,
+    )
     total_lines = int(parsed["total_lines"])  # type: ignore[arg-type]
     unique_count = int(parsed["unique_count"])  # type: ignore[arg-type]
+    ignored_lines = int(parsed["ignored_lines"])  # type: ignore[arg-type]
 
     if total_lines == 0:
+        if ignored_lines > 0:
+            summary = f"No active journal errors since boot ({ignored_lines} ignored)"
+        else:
+            summary = "No error-level journal entries since boot"
         return CheckResult(
             id="system.journal_errors",
             category="system",
             title="Boot Journal Errors",
             severity=Severity.GREEN,
-            summary="No error-level journal entries since boot",
+            summary=summary,
             details=parsed,
             duration_ms=ms,
         )
@@ -209,6 +257,8 @@ def collect_journal_errors(
         f"{total_lines} error line{'s' if total_lines != 1 else ''} "
         f"({unique_count} unique) since boot"
     )
+    if ignored_lines > 0:
+        summary += f" ({ignored_lines} ignored)"
     remediations: list[RemediationAction] = []
     if severity != Severity.GREEN:
         remediations.append(

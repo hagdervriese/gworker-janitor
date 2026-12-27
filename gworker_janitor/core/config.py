@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
@@ -49,9 +49,10 @@ class JanitorConfig:
     docker_reclaim_crit_gib: float = 8.0
     arch_news_lookback_days: int = 45
 
-    # Journald error thresholds (unique messages since boot)
+    # Journald error thresholds (unique messages since boot) & user ignore patterns
     journal_err_warn_unique: int = 1
     journal_err_crit_unique: int = 25
+    journal_ignore_patterns: list[str] = field(default_factory=list)
 
     # Thermal fallbacks when sensor hardware thresholds are absent (°C)
     cpu_temp_warn_c: float = 80.0
@@ -84,6 +85,14 @@ def load_config(path: Path | None = None) -> JanitorConfig:
             return JanitorConfig()
         valid_keys = JanitorConfig.__dataclass_fields__.keys()
         filtered = {k: v for k, v in raw.items() if k in valid_keys}
+        if "journal_ignore_patterns" in filtered:
+            raw_pats = filtered["journal_ignore_patterns"]
+            if isinstance(raw_pats, list):
+                filtered["journal_ignore_patterns"] = [
+                    str(p).strip() for p in raw_pats if str(p).strip()
+                ]
+            else:
+                filtered["journal_ignore_patterns"] = []
         # Gently migrate untouched v0.1 defaults (2/5 GiB cache, 40/80 snapper) to v0.2 defaults
         if int(raw.get("config_version", 1)) < 2:
             if filtered.get("pacman_cache_warn_gib") == 2.0:

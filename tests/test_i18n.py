@@ -16,6 +16,7 @@ from gworker_janitor.core.i18n import (
     tr,
     tr_category,
     tr_check,
+    tr_check_summary,
     tr_severity,
 )
 from gworker_janitor.core.models import (
@@ -102,6 +103,28 @@ class TestI18n(unittest.TestCase):
         self.assertTrue(send_health_notification(report, runner=fake_runner))
         self.assertIn("1 Warnung", captured[0][-2])
         self.assertIn("Verwaiste Pakete", captured[0][-1])
+
+    def test_german_journal_ignored_summary(self) -> None:
+        set_language("de")
+        chk_green = CheckResult(
+            id="system.journal_errors",
+            category="system",
+            title="Boot Journal Errors",
+            severity=Severity.GREEN,
+            summary="No active journal errors since boot (263 ignored)",
+            details={"total_lines": 0, "unique_count": 0, "ignored_lines": 263},
+        )
+        self.assertIn("263 ignoriert", tr_check_summary(chk_green))
+
+        chk_warn = CheckResult(
+            id="system.journal_errors",
+            category="system",
+            title="Boot Journal Errors",
+            severity=Severity.YELLOW,
+            summary="2 error lines (1 unique) since boot (200 ignored)",
+            details={"total_lines": 2, "unique_count": 1, "ignored_lines": 200},
+        )
+        self.assertIn("200 ignoriert", tr_check_summary(chk_warn))
 
 
 if __name__ == "__main__":

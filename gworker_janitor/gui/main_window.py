@@ -33,7 +33,13 @@ from gworker_janitor.ai.agy_client import (
 from gworker_janitor.core.config import JanitorConfig, load_config, save_config
 from gworker_janitor.core.i18n import set_language, tr, tr_severity
 from gworker_janitor.core.models import HealthReport, RemediationAction, Severity
-from gworker_janitor.gui.widgets import CheckRowWidget, HealthCard, RemediationDialog, StatusPill
+from gworker_janitor.gui.widgets import (
+    CheckRowWidget,
+    HealthCard,
+    JournalIgnoreDialog,
+    RemediationDialog,
+    StatusPill,
+)
 from gworker_janitor.gui.workers import ExecutionWorker, ScanWorker, TriageWorker
 from gworker_janitor.service.executor import ExecutionResult
 from gworker_janitor.service.watcher import disable_watcher, enable_watcher, get_watcher_status
@@ -358,8 +364,35 @@ class MainWindow(QMainWindow):
         for cat in report.categories:
             card = HealthCard(cat)
             card.row_clicked.connect(self._on_check_row_clicked)
+            card.manage_ignores_requested.connect(self._open_journal_ignore_dialog)
             self._cards_layout.addWidget(card)
         self._cards_layout.addStretch(1)
+
+    def _open_journal_ignore_dialog(self) -> None:
+        active_errors: list[dict[str, object]] = []
+        if self._report:
+            for chk in self._report.all_checks():
+                if chk.id == "system.journal_errors":
+                    raw = chk.details.get("top_errors", [])
+                    if isinstance(raw, list):
+                        active_errors = [x for x in raw if isinstance(x, dict)]
+                    break
+
+        dlg = JournalIgnoreDialog(
+            active_errors=active_errors,
+            current_patterns=self._config.journal_ignore_patterns,
+            parent=self,
+        )
+        if dlg.exec() != JournalIgnoreDialog.DialogCode.Accepted:
+            return
+
+        if dlg.patterns != self._config.journal_ignore_patterns:
+            self._config.journal_ignore_patterns = dlg.patterns
+            save_config(self._config)
+            self.statusBar().showMessage(
+                tr("ign.status_updated", count=len(self._config.journal_ignore_patterns))
+            )
+            self.start_scan()
 
     def _on_check_row_clicked(self, row: CheckRowWidget) -> None:
         """Accordion toggle: clicking an open entry closes it; clicking another switches cleanly."""
