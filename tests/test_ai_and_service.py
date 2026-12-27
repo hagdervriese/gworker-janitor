@@ -10,6 +10,7 @@ from pathlib import Path
 
 from gworker_janitor.ai.agy_client import (
     build_konsole_handoff_command,
+    build_triage_prompt,
     collect_pacnew_diff,
     parse_agy_envelope,
     run_agy_triage,
@@ -209,10 +210,49 @@ class TestExecutorAndWatcher(unittest.TestCase):
             requires_root=True,
             requires_snapper_checkpoint=False,
         )
-        plan = build_execution_plan([action], create_snapper_checkpoint=True)
+        guarded = RemediationAction(
+            id="agy-check-udev",
+            title="Inspect Udev Rule",
+            description="Guarded file inspection.",
+            commands=[
+                "if [ -f /etc/udev/rules.d/51-android-pixel5.rules ]; then cat /etc/udev/rules.d/51-android-pixel5.rules; else echo 'Not present'; fi"
+            ],
+            requires_root=True,
+            requires_snapper_checkpoint=False,
+        )
+        plan = build_execution_plan([action, guarded], create_snapper_checkpoint=True)
         script = render_konsole_script(plan)
+        self.assertIn("sudo bash -c ", script)
         proc = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
         self.assertEqual(proc.returncode, 0, f"bash -n failed: {proc.stderr}\n{script}")
+
+    def test_konsole_script_continues_after_nonfatal_action_error(self) -> None:
+        a1 = RemediationAction(
+            id="stale-file",
+            title="Inspect Missing File",
+            description="Simulates already-cleaned file",
+            commands=["cat /nonexistent_gworker_janitor_test_file_12345"],
+            requires_root=False,
+        )
+        a2 = RemediationAction(
+            id="second-step",
+            title="Second Independent Action",
+            description="Should still run cleanly",
+            commands=["echo SECOND_STEP_OK"],
+            requires_root=False,
+        )
+        plan = build_execution_plan([a1, a2], create_snapper_checkpoint=False)
+        script = render_konsole_script(plan)
+        proc = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("[WARN] Inspect Missing File exited with status", proc.stdout)
+        self.assertIn("SECOND_STEP_OK", proc.stdout)
+        self.assertIn("Finished with 1 step(s)", proc.stdout)
+
+    def test_triage_prompt_mentions_historical_journal_and_guarded_commands(self) -> None:
+        prompt = build_triage_prompt(_sample_report())
+        self.assertIn("historical", prompt)
+        self.assertIn("idempotent", prompt)
 
     def test_watcher_units_and_silent_on_green(self) -> None:
         svc = render_service_unit("/home/hag/Apps/gworker-janitor.AppImage watch --notify")

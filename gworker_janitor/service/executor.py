@@ -94,31 +94,94 @@ def build_execution_plan(
     )
 
 
+_SHELL_KEYWORDS = ("if ", "for ", "while ", "until ", "case ", "{ ", "(")
+_SHELL_META_TOKENS = ("&&", "||", ";", "|", "\n", ">", "<")
+
+
+def _format_konsole_command(cmd: str, *, requires_root: bool) -> str:
+    """Wrap a command with sudo when needed, handling compound shell syntax safely."""
+    stripped = cmd.lstrip()
+    if not requires_root or stripped.startswith(("sudo ", "systemctl --user", "docker ", '"')):
+        return cmd
+
+    is_compound = stripped.startswith(_SHELL_KEYWORDS) or any(
+        tok in stripped for tok in _SHELL_META_TOKENS
+    )
+    if is_compound and not stripped.startswith(("bash ", "sh ")):
+        return f"sudo bash -c {shlex.quote(cmd)}"
+    return f"sudo {cmd}"
+
+
 def render_konsole_script(plan: ExecutionPlan) -> str:
-    """Render the bash script executed inside an interactive Konsole session."""
+    """Render the bash script executed inside an interactive Konsole session.
+
+    Safety guarantees:
+      - Snapper checkpoint failure aborts immediately before any remediation runs.
+      - Each RemediationAction runs in its own `( set -e ... )` subshell so dependent
+        commands inside one action stop on error, while unrelated selected actions still
+        report cleanly instead of aborting the whole session silently.
+    """
     script_lines = [
-        "set -e",
         "echo '=== gWorker Janitor — Reviewable Remediation Session ==='",
         "echo ''",
     ]
     if plan.snapper_checkpoint_command:
         prefix = "sudo " if plan.requires_root else ""
         script_lines.append("echo '[Checkpoint] Creating Snapper snapshot...'")
-        script_lines.append(f"{prefix}{plan.snapper_checkpoint_command}")
+        script_lines.append(
+            f"if ! {prefix}{plan.snapper_checkpoint_command}; then\n"
+            "  echo '[ERR] Snapper checkpoint failed — aborting before making changes.'\n"
+            "  exit 1\n"
+            "fi"
+        )
         script_lines.append("echo ''")
 
-    for cmd in plan.commands:
-        needs_sudo = plan.requires_root and not cmd.lstrip().startswith(
-            ("sudo ", "systemctl --user", "docker ", '"')
+    script_lines.append("FAILED=0")
+
+    actions = plan.actions if plan.actions else [
+        RemediationAction(
+            id="custom",
+            title="Selected Commands",
+            description="",
+            commands=list(plan.commands),
+            requires_root=plan.requires_root,
         )
-        run_line = f"sudo {cmd}" if needs_sudo else cmd
-        script_lines.append(f"printf '%s\\n' {shlex.quote('+ ' + run_line)}")
-        script_lines.append(run_line)
+    ]
+    total = len(actions)
+    for idx, action in enumerate(actions, start=1):
+        if not action.commands:
+            continue
+        header = f"--- [{idx}/{total}] {action.title} ---"
+        script_lines.append(f"printf '%s\\n' {shlex.quote(header)}")
+
+        step_body = ["  set -e"]
+        for cmd in action.commands:
+            run_line = _format_konsole_command(cmd, requires_root=action.requires_root)
+            step_body.append(f"  printf '%s\\n' {shlex.quote('+ ' + run_line)}")
+            step_body.append(f"  {run_line}")
+
+        ok_msg = f"[ OK ] {action.title}"
+        warn_prefix = f"[WARN] {action.title} exited with status "
+        script_lines.append(
+            "if (\n"
+            + "\n".join(step_body)
+            + "\n); then\n"
+            + f"  printf '%s\\n' {shlex.quote(ok_msg)}\n"
+            + "else\n"
+            + "  rc=$?\n"
+            + f"  printf '%s%s\\n' {shlex.quote(warn_prefix)} \"$rc\"\n"
+            + "  FAILED=$((FAILED + 1))\n"
+            + "fi"
+        )
+        script_lines.append("echo ''")
 
     script_lines.extend(
         [
-            "echo ''",
-            "echo '=== Done. Close this Konsole window when finished. ==='",
+            'if [ "$FAILED" -eq 0 ]; then',
+            "  echo '=== Done. Close this Konsole window when finished. ==='",
+            "else",
+            '  echo "=== Finished with $FAILED step(s) reporting non-zero status. Review output above. ==="',
+            "fi",
         ]
     )
     return "\n".join(script_lines)

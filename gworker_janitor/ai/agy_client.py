@@ -208,6 +208,10 @@ def build_triage_prompt(
         "STRICT RULES:",
         "- Do NOT run any shell commands or modify any files; analyze only the data provided below.",
         "- Be concise, practical, and prioritize genuine issues over harmless noise.",
+        "- Remember `journalctl -b -p err` entries are historical from earlier in the current boot: "
+        "files, units, or rules mentioned in them may already have been deleted or fixed.",
+        "- Make every proposed file inspection or cleanup command idempotent and guarded so an "
+        "already-removed file never causes an error (e.g. `[ -f /path ] && cat /path || echo 'Not present (already removed)'`).",
         "- For any proposed system-level command (pacman, .pacnew, systemd, ufw), set "
         "`requires_snapper_checkpoint: true` and `requires_root: true` as appropriate.",
         f"- {tr('agy.lang_instruction', lang=language)}",
