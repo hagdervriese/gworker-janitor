@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QProcess, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -25,7 +25,9 @@ from PySide6.QtWidgets import (
 
 from gworker_janitor import __app_title__, __version__
 from gworker_janitor.ai.agy_client import (
+    AgyStatus,
     TriageResult,
+    build_agy_login_konsole_command,
     collect_pacnew_diff,
     detect_agy,
     launch_agy_in_konsole,
@@ -40,7 +42,7 @@ from gworker_janitor.gui.widgets import (
     RemediationDialog,
     StatusPill,
 )
-from gworker_janitor.gui.workers import ExecutionWorker, ScanWorker, TriageWorker
+from gworker_janitor.gui.workers import AgyAuthWorker, ExecutionWorker, ScanWorker, TriageWorker
 from gworker_janitor.service.executor import ExecutionResult
 from gworker_janitor.service.watcher import disable_watcher, enable_watcher, get_watcher_status
 
@@ -63,7 +65,10 @@ class MainWindow(QMainWindow):
 
         self._scan_worker: ScanWorker | None = None
         self._triage_worker: TriageWorker | None = None
+        self._auth_worker: AgyAuthWorker | None = None
         self._exec_worker: ExecutionWorker | None = None
+        self._login_proc: QProcess | None = None
+        self._announce_next_auth: bool = False
 
         self._build_ui()
         self._sync_watcher_selector()
@@ -72,6 +77,8 @@ class MainWindow(QMainWindow):
         # Apply exact 1/3 left · 2/3 right split once geometry is realized, then scan
         QTimer.singleShot(0, self._apply_initial_split)
         QTimer.singleShot(80, self.start_scan)
+        if self._agy_status.available:
+            QTimer.singleShot(150, self.check_agy_connection)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -186,6 +193,36 @@ class MainWindow(QMainWindow):
         self._cp_hint.setWordWrap(True)
         cl.addWidget(self._cp_hint)
 
+        # Gentle, optional Option-A callout shown only when `agy` is installed but not signed in
+        self._auth_box = QFrame()
+        self._auth_box.setObjectName("AuthNoticeBox")
+        abl = QVBoxLayout(self._auth_box)
+        abl.setContentsMargins(10, 8, 10, 10)
+        abl.setSpacing(6)
+
+        self._auth_title_lbl = QLabel(f"<b>{tr('gui.agy_auth_title')}</b>")
+        self._auth_title_lbl.setWordWrap(True)
+        abl.addWidget(self._auth_title_lbl)
+
+        self._auth_body_lbl = QLabel(tr("gui.agy_auth_body"))
+        self._auth_body_lbl.setWordWrap(True)
+        abl.addWidget(self._auth_body_lbl)
+
+        auth_btns = QHBoxLayout()
+        self._connect_agy_btn = QPushButton(tr("gui.agy_connect_btn"))
+        self._connect_agy_btn.clicked.connect(self._open_agy_login_in_konsole)
+        auth_btns.addWidget(self._connect_agy_btn)
+
+        self._recheck_agy_btn = QPushButton(tr("gui.agy_recheck_btn"))
+        self._recheck_agy_btn.setFlat(True)
+        self._recheck_agy_btn.clicked.connect(lambda: self.check_agy_connection(announce=True))
+        auth_btns.addWidget(self._recheck_agy_btn)
+        auth_btns.addStretch(1)
+        abl.addLayout(auth_btns)
+
+        self._auth_box.setVisible(False)
+        cl.addWidget(self._auth_box)
+
         question_box = QFrame()
         question_box.setObjectName("QuestionBox")
         qbl = QVBoxLayout(question_box)
@@ -260,9 +297,78 @@ class MainWindow(QMainWindow):
         self._splitter.setSizes([left, right])
 
     def _agy_badge_text(self) -> str:
-        if self._agy_status.available:
-            return f"agy v{self._agy_status.version}" if self._agy_status.version else tr("gui.agy_ready")
-        return tr("gui.agy_missing")
+        if not self._agy_status.available:
+            return tr("gui.agy_missing")
+        if self._agy_status.authenticated is False:
+            return tr("gui.agy_signin_needed")
+        return f"agy v{self._agy_status.version}" if self._agy_status.version else tr("gui.agy_ready")
+
+    def _sync_agy_status_ui(self) -> None:
+        if not self._agy_status.available:
+            sev = Severity.YELLOW
+        elif self._agy_status.authenticated is False:
+            sev = Severity.YELLOW
+        else:
+            sev = Severity.GREEN
+        self._agy_badge.set_status(sev, self._agy_badge_text())
+        self._auth_box.setVisible(
+            self._agy_status.available and self._agy_status.authenticated is False
+        )
+
+    def check_agy_connection(self, *, announce: bool = False) -> None:
+        """Asynchronously check `agy` sign-in state (0 AI tokens; skipped in Offline mode)."""
+        if not self._agy_status.available or self._offline_cb.isChecked():
+            return
+        if self._auth_worker and self._auth_worker.isRunning():
+            return
+        self._announce_next_auth = announce
+        if announce:
+            self._recheck_agy_btn.setEnabled(False)
+            self.statusBar().showMessage(tr("gui.status_agy_checking"))
+        self._auth_worker = AgyAuthWorker(self._agy_status)
+        self._auth_worker.auth_checked.connect(self._on_agy_auth_checked)
+        self._auth_worker.start()
+
+    def _on_agy_auth_checked(self, status: AgyStatus) -> None:
+        self._agy_status = status
+        self._recheck_agy_btn.setEnabled(True)
+        self._sync_agy_status_ui()
+        if self._announce_next_auth:
+            self._announce_next_auth = False
+            if status.authenticated is True:
+                self.statusBar().showMessage(tr("gui.status_agy_connected"))
+            elif status.authenticated is False:
+                self.statusBar().showMessage(tr("gui.status_agy_not_connected"))
+
+    def _prompt_agy_login(self) -> None:
+        """Friendly Option-A confirmation before opening Konsole for one-time `agy` sign-in."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(tr("gui.agy_auth_dlg_title"))
+        box.setText(tr("gui.agy_auth_dlg_body"))
+        connect_btn = box.addButton(tr("gui.agy_connect_btn"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() == connect_btn:
+            self._open_agy_login_in_konsole()
+
+    def _open_agy_login_in_konsole(self) -> None:
+        if not self._agy_status.available or not self._agy_status.binary_path:
+            QMessageBox.information(
+                self,
+                tr("gui.dlg_agy_missing_title"),
+                self._agy_status.install_hint,
+            )
+            return
+        cmd = build_agy_login_konsole_command(agy_binary=self._agy_status.binary_path)
+        proc = QProcess(self)
+        proc.finished.connect(lambda _code, _st: self.check_agy_connection(announce=True))
+        proc.start(cmd[0], cmd[1:])
+        if not proc.waitForStarted(3000):
+            QMessageBox.warning(self, tr("gui.agy_auth_dlg_title"), "`konsole` could not be launched.")
+            return
+        self._login_proc = proc
+        self.statusBar().showMessage(tr("gui.status_agy_login_opened"))
 
     # ------------------------------------------------------------------
     # Live Language Switching (Auto / English / Deutsch)
@@ -297,10 +403,11 @@ class MainWindow(QMainWindow):
         self._update_fixes_button()
 
         self._cp_title.setText(tr("gui.copilot_title"))
-        self._agy_badge.set_status(
-            Severity.GREEN if self._agy_status.available else Severity.YELLOW,
-            self._agy_badge_text(),
-        )
+        self._sync_agy_status_ui()
+        self._auth_title_lbl.setText(f"<b>{tr('gui.agy_auth_title')}</b>")
+        self._auth_body_lbl.setText(tr("gui.agy_auth_body"))
+        self._connect_agy_btn.setText(tr("gui.agy_connect_btn"))
+        self._recheck_agy_btn.setText(tr("gui.agy_recheck_btn"))
         self._cp_hint.setText(tr("gui.copilot_hint"))
         self._question_lbl.setText(tr("gui.question_label"))
         self._question_input.setPlaceholderText(tr("gui.question_placeholder"))
@@ -461,6 +568,10 @@ class MainWindow(QMainWindow):
             )
             return
 
+        if self._agy_status.authenticated is False:
+            self._prompt_agy_login()
+            return
+
         extra_ctx: str | None = None
         selected_pacnew = self._pacnew_combo.currentData() if self._pacnew_row.isVisible() else ""
         if selected_pacnew:
@@ -526,10 +637,21 @@ class MainWindow(QMainWindow):
         self._triage_btn.setText(tr("gui.ask_janitor"))
 
         if not result.ok:
+            if result.auth_required:
+                self._agy_status.authenticated = False
+                self._sync_agy_status_ui()
+                self._triage_meta.setText(tr("gui.agy_signin_needed"))
+                self.statusBar().showMessage(tr("gui.status_agy_not_connected"))
+                self._prompt_agy_login()
+                return
             self._triage_view.setPlainText(tr("cli.triage_failed", err=result.error))
             self._triage_meta.setText(tr("gui.triage_failed_meta"))
             self.statusBar().showMessage(tr("gui.status_triage_err", err=result.error))
             return
+
+        if self._agy_status.authenticated is not True:
+            self._agy_status.authenticated = True
+            self._sync_agy_status_ui()
 
         self._render_triage(result)
         self._update_fixes_button()

@@ -51,6 +51,8 @@ def build_minimal_stylesheet(dark: bool) -> str:
     question_bg = "rgba(23, 147, 209, 0.12)" if dark else "rgba(23, 147, 209, 0.07)"
     question_border = "rgba(23, 147, 209, 0.48)" if dark else "rgba(23, 147, 209, 0.38)"
     question_focus = "#29a8e8" if dark else "#1793d1"
+    auth_bg = "rgba(243, 198, 79, 0.14)" if dark else "rgba(201, 131, 0, 0.09)"
+    auth_border = "rgba(243, 198, 79, 0.45)" if dark else "rgba(201, 131, 0, 0.35)"
     return f"""
     QFrame#HealthCard, QFrame#CopilotPanel {{
         background-color: palette(base);
@@ -61,6 +63,11 @@ def build_minimal_stylesheet(dark: bool) -> str:
         background-color: palette(base);
         border: 1px solid {border};
         border-radius: 10px;
+    }}
+    QFrame#AuthNoticeBox {{
+        background-color: {auth_bg};
+        border: 1px solid {auth_border};
+        border-radius: 8px;
     }}
     QFrame#QuestionBox {{
         background-color: {question_bg};

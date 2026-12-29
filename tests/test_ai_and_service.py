@@ -9,8 +9,11 @@ import unittest
 from pathlib import Path
 
 from gworker_janitor.ai.agy_client import (
+    AgyStatus,
+    build_agy_login_konsole_command,
     build_konsole_handoff_command,
     build_triage_prompt,
+    check_agy_auth,
     collect_pacnew_diff,
     parse_agy_envelope,
     run_agy_triage,
@@ -100,7 +103,55 @@ class TestAgyClient(unittest.TestCase):
     def test_parse_agy_auth_error(self) -> None:
         res = parse_agy_envelope("", "Error: authentication required")
         self.assertFalse(res.ok)
+        self.assertTrue(res.auth_required)
         self.assertIn("authenticated", res.error or "")
+
+        env_err = json.dumps({"status": "ERROR", "error": "Please sign in to continue"})
+        res2 = parse_agy_envelope(env_err)
+        self.assertFalse(res2.ok)
+        self.assertTrue(res2.auth_required)
+
+    def test_check_agy_auth_states_and_login_command(self) -> None:
+        base = AgyStatus(available=True, binary_path="/home/hag/.local/bin/agy", version="1.6.5")
+
+        # 1. Signed out -> authenticated=False
+        signed_out = check_agy_auth(
+            base,
+            runner=lambda args, **kw: CommandResult(
+                list(args),
+                1,
+                "",
+                "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n",
+            ),
+        )
+        self.assertIs(signed_out.authenticated, False)
+
+        # 2. Signed in -> authenticated=True
+        signed_in = check_agy_auth(
+            base,
+            runner=lambda args, **kw: CommandResult(list(args), 0, '{"quota": {}}\n', ""),
+        )
+        self.assertIs(signed_in.authenticated, True)
+
+        # 3. Network/offline error -> authenticated=None (never falsely nags offline)
+        offline = check_agy_auth(
+            base,
+            runner=lambda args, **kw: CommandResult(
+                list(args), 1, "", "dial tcp: lookup cloudcode: no such host\n"
+            ),
+        )
+        self.assertIsNone(offline.authenticated)
+
+        # 4. Login Konsole command passes bash -n syntax check
+        cmd = build_agy_login_konsole_command(
+            agy_binary="/home/hag/.local/bin/agy",
+            konsole_binary="/usr/bin/konsole",
+            language="de",
+        )
+        self.assertEqual(cmd[0], "/usr/bin/konsole")
+        self.assertIn("bash", cmd)
+        proc = subprocess.run(["bash", "-n"], input=cmd[-1], text=True, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"bash -n failed: {proc.stderr}\n{cmd[-1]}")
 
     def test_run_agy_triage_uses_official_flags(self) -> None:
         seen_cmds: list[list[str]] = []

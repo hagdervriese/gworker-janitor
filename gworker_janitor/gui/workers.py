@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 
-from gworker_janitor.ai.agy_client import TriageResult, run_agy_triage
+from gworker_janitor.ai.agy_client import AgyStatus, TriageResult, check_agy_auth, run_agy_triage
 from gworker_janitor.collectors.runner import run_full_scan
 from gworker_janitor.core.config import JanitorConfig
 from gworker_janitor.core.models import HealthReport
@@ -57,6 +57,18 @@ class TriageWorker(QThread):
             self.triage_finished.emit(res)
         except Exception as exc:  # noqa: BLE001
             self.triage_failed.emit(str(exc))
+
+
+class AgyAuthWorker(QThread):
+    auth_checked = Signal(object)  # AgyStatus
+
+    def __init__(self, status: AgyStatus) -> None:
+        super().__init__()
+        self._status = status
+
+    def run(self) -> None:
+        updated = check_agy_auth(self._status)
+        self.auth_checked.emit(updated)
 
 
 class ExecutionWorker(QThread):

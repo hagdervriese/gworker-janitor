@@ -154,6 +154,24 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.copilot_title": "Janitor Co-Pilot (agy)",
         "gui.agy_ready": "agy ready",
         "gui.agy_missing": "agy not installed",
+        "gui.agy_signin_needed": "agy: sign in optional",
+        "gui.agy_auth_title": "Antigravity CLI (agy) is not connected yet",
+        "gui.agy_auth_body": (
+            "All local health checks work normally without an account. "
+            "Sign in once in Konsole whenever you want AI Janitor Reports."
+        ),
+        "gui.agy_connect_btn": "Connect agy in Konsole",
+        "gui.agy_recheck_btn": "Re-check",
+        "gui.agy_auth_dlg_title": "Connect Antigravity CLI (agy)",
+        "gui.agy_auth_dlg_body": (
+            "Antigravity CLI (`agy`) is installed, but not signed in to your account yet.\n\n"
+            "All local health checks work without signing in. Would you like to open `agy` in "
+            "Konsole now to connect your account so AI Janitor Reports can run?"
+        ),
+        "gui.status_agy_login_opened": "Opened `agy` in Konsole for sign-in. Status will refresh when you close it.",
+        "gui.status_agy_checking": "Checking `agy` account connection...",
+        "gui.status_agy_connected": "Antigravity CLI (`agy`) is connected and ready.",
+        "gui.status_agy_not_connected": "Antigravity CLI (`agy`) is not connected yet (optional).",
         "gui.copilot_hint": "Feeds only the compact Layer 1 JSON health report into `agy` on demand for plain-English triage.",
         "gui.question_label": "Custom Question (optional)",
         "gui.question_placeholder": "Ask about a specific warning, log line, or package (e.g. 'Are these journal errors harmless?')",
@@ -233,6 +251,11 @@ _CATALOG: dict[str, dict[str, str]] = {
         "agy.lang_instruction": "Write all human-readable text fields (headline, overall_assessment, explanations, recommendations, fix titles and descriptions) in concise English. Keep shell commands exact.",
         "agy.konsole_intro": "Help me troubleshoot my gWorker Arch Linux workstation (read-only first; always explain commands and offer a Snapper checkpoint before changing the system).",
         "agy.konsole_opened": "Opened interactive `agy` session in Konsole.",
+        "agy.login_banner": (
+            "=== gWorker Janitor — Connect Antigravity CLI (agy) ===\n"
+            "Follow the prompts below to sign in once.\n"
+            "When finished, type /exit (or close this window) to return to gWorker Janitor."
+        ),
     },
     "de": {
         # Severity badges
@@ -323,6 +346,24 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.copilot_title": "Janitor Co-Pilot (agy)",
         "gui.agy_ready": "agy bereit",
         "gui.agy_missing": "agy nicht installiert",
+        "gui.agy_signin_needed": "agy: Anmeldung optional",
+        "gui.agy_auth_title": "Antigravity CLI (agy) ist noch nicht verbunden",
+        "gui.agy_auth_body": (
+            "Alle lokalen Systemprüfungen funktionieren normal ohne Konto. "
+            "Melde dich einmalig in Konsole an, wenn du KI-Janitor-Berichte erstellen möchtest."
+        ),
+        "gui.agy_connect_btn": "agy in Konsole verbinden",
+        "gui.agy_recheck_btn": "Neu prüfen",
+        "gui.agy_auth_dlg_title": "Antigravity CLI (agy) verbinden",
+        "gui.agy_auth_dlg_body": (
+            "Antigravity CLI (`agy`) ist installiert, aber noch nicht mit deinem Konto verbunden.\n\n"
+            "Alle lokalen Gesundheitsprüfungen funktionieren ohne Anmeldung. Möchtest du `agy` jetzt "
+            "in Konsole öffnen, um dein Konto zu verbinden und KI-Janitor-Berichte zu nutzen?"
+        ),
+        "gui.status_agy_login_opened": "`agy` zur Anmeldung in Konsole geöffnet. Status wird nach dem Schließen automatisch geprüft.",
+        "gui.status_agy_checking": "Prüfe `agy`-Kontoverbindung...",
+        "gui.status_agy_connected": "Antigravity CLI (`agy`) ist verbunden und bereit.",
+        "gui.status_agy_not_connected": "Antigravity CLI (`agy`) ist noch nicht verbunden (optional).",
         "gui.copilot_hint": "Übergibt bei Bedarf nur den kompakten Layer-1-JSON-Bericht an `agy` für verständliche Analysen auf Deutsch.",
         "gui.question_label": "Eigene Frage (optional)",
         "gui.question_placeholder": "Frage zu einer Warnung, Log-Zeile oder einem Paket stellen (z. B. ‚Sind diese Journal-Fehler harmlos?‘)",
@@ -402,6 +443,11 @@ _CATALOG: dict[str, dict[str, str]] = {
         "agy.lang_instruction": "Write all human-readable text fields (headline, overall_assessment, explanations, recommendations, fix titles and descriptions) in clear, natural German (Deutsch). Keep shell commands exact.",
         "agy.konsole_intro": "Hilf mir bei der Analyse meiner gWorker-Arch-Linux-Workstation (zuerst nur lesend; erkläre jeden Befehl und biete vor Systemänderungen immer einen Snapper-Checkpoint an).",
         "agy.konsole_opened": "Interaktive `agy`-Sitzung in Konsole geöffnet.",
+        "agy.login_banner": (
+            "=== gWorker Janitor — Antigravity CLI (agy) verbinden ===\n"
+            "Folge den Schritten unten für die einmalige Anmeldung.\n"
+            "Danach einfach /exit eingeben (oder Fenster schließen), um zu gWorker Janitor zurückzukehren."
+        ),
     },
 }
 

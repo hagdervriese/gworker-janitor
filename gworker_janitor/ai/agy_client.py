@@ -11,6 +11,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -82,6 +83,7 @@ class AgyStatus:
     available: bool
     binary_path: str | None = None
     version: str | None = None
+    authenticated: bool | None = None  # True=signed in, False=not signed in, None=unknown/offline
     install_hint: str = (
         f"Install Antigravity CLI with `{AGY_INSTALL_CMD}`, then run `agy` once to sign in."
     )
@@ -107,6 +109,7 @@ class TriageResult:
     duration_seconds: float | None = None
     usage: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    auth_required: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -127,7 +130,67 @@ class TriageResult:
             "duration_seconds": self.duration_seconds,
             "usage": self.usage,
             "error": self.error,
+            "auth_required": self.auth_required,
         }
+
+
+_AUTH_ERROR_PHRASES = (
+    "please sign in",
+    "authentication required",
+    "not authenticated",
+    "not logged in",
+    "launch the cli without arguments to sign in",
+    "sign in to view account usage",
+    "unauthorized",
+)
+
+
+def is_auth_error_text(text: str) -> bool:
+    """Return True if `agy` output/stderr indicates the user is not signed in."""
+    low = text.lower()
+    return any(phrase in low for phrase in _AUTH_ERROR_PHRASES)
+
+
+def check_agy_auth(
+    status: AgyStatus,
+    *,
+    runner: CommandRunner = run_readonly,
+) -> AgyStatus:
+    """Check whether an installed `agy` binary is connected to a user account (0 AI tokens).
+
+    Returns a copy of `AgyStatus` with `authenticated` set to:
+      - True  when `agy usage --json` succeeds
+      - False when `agy` explicitly reports sign-in / authentication is required
+      - None  when offline or a transient network/timeout error occurs (never nags offline)
+    """
+    if not status.available or not status.binary_path:
+        return status
+
+    res = runner([status.binary_path, "usage", "--json"], timeout=6.0)
+    combined = f"{res.stdout}\n{res.stderr}"
+    if is_auth_error_text(combined):
+        return AgyStatus(
+            available=True,
+            binary_path=status.binary_path,
+            version=status.version,
+            authenticated=False,
+            install_hint=status.install_hint,
+        )
+    if res.ok:
+        return AgyStatus(
+            available=True,
+            binary_path=status.binary_path,
+            version=status.version,
+            authenticated=True,
+            install_hint=status.install_hint,
+        )
+    return AgyStatus(
+        available=True,
+        binary_path=status.binary_path,
+        version=status.version,
+        authenticated=None,
+        install_hint=status.install_hint,
+    )
 
 
 def detect_agy(
@@ -232,13 +295,23 @@ def parse_agy_envelope(stdout: str, stderr: str = "") -> TriageResult:
     text = stdout.strip()
     if not text:
         msg = stderr.strip() or "Empty output from `agy`."
-        if "authentication required" in msg.lower():
-            msg = "Antigravity CLI is not authenticated yet. Run `agy` once in a terminal to sign in."
+        if is_auth_error_text(msg):
+            return TriageResult(
+                ok=False,
+                error="Antigravity CLI is not authenticated yet. Run `agy` once in a terminal to sign in.",
+                auth_required=True,
+            )
         return TriageResult(ok=False, error=msg)
 
     try:
         envelope = json.loads(text)
     except ValueError:
+        if is_auth_error_text(text) or is_auth_error_text(stderr):
+            return TriageResult(
+                ok=False,
+                error="Antigravity CLI is not authenticated yet. Run `agy` once in a terminal to sign in.",
+                auth_required=True,
+            )
         # Non-JSON plain text fallback
         return TriageResult(
             ok=True,
@@ -255,13 +328,16 @@ def parse_agy_envelope(stdout: str, stderr: str = "") -> TriageResult:
     err_msg = envelope.get("error")
 
     if err_msg or (status and status not in ("SUCCESS", "OK")):
+        err_str = str(err_msg or f"agy returned status: {status}")
+        auth_req = is_auth_error_text(err_str) or is_auth_error_text(stderr)
         return TriageResult(
             ok=False,
             raw_response=raw_resp,
             conversation_id=str(conv_id) if conv_id else None,
             duration_seconds=float(duration) if isinstance(duration, (int, float)) else None,
             usage=usage,
-            error=str(err_msg or f"agy returned status: {status}"),
+            error=err_str,
+            auth_required=auth_req,
         )
 
     structured = envelope.get("structured_output")
@@ -414,6 +490,20 @@ def build_konsole_handoff_command(
         intro_parts.append(f"Compact health report JSON:\n{report.to_compact_json()}")
 
     return [konsole, "--workdir", str(Path.home()), "-e", agy, "-i", "\n\n".join(intro_parts)]
+
+
+def build_agy_login_konsole_command(
+    *,
+    agy_binary: str | None = None,
+    konsole_binary: str | None = None,
+    language: str | None = None,
+) -> list[str]:
+    """Build a clean Konsole command that opens bare `agy` for one-time account sign-in."""
+    konsole = konsole_binary or shutil.which("konsole") or "konsole"
+    agy = agy_binary or detect_agy().binary_path or "agy"
+    banner = tr("agy.login_banner", lang=language)
+    script = f"printf '%s\\n\\n' {shlex.quote(banner)}; exec {shlex.quote(agy)}"
+    return [konsole, "--workdir", str(Path.home()), "-e", "bash", "-c", script]
 
 
 def launch_agy_in_konsole(
