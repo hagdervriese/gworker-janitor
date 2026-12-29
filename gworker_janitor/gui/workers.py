@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QThread, Signal
 
 from gworker_janitor.ai.agy_client import AgyStatus, TriageResult, check_agy_auth, run_agy_triage
+from gworker_janitor.collectors.apps import InstalledApp, collect_installed_apps
 from gworker_janitor.collectors.runner import run_full_scan
 from gworker_janitor.core.config import JanitorConfig
 from gworker_janitor.core.models import HealthReport
@@ -69,6 +70,18 @@ class AgyAuthWorker(QThread):
     def run(self) -> None:
         updated = check_agy_auth(self._status)
         self.auth_checked.emit(updated)
+
+
+class AppsDiscoveryWorker(QThread):
+    apps_loaded = Signal(object)  # list[InstalledApp]
+    apps_failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            apps: list[InstalledApp] = collect_installed_apps()
+            self.apps_loaded.emit(apps)
+        except Exception as exc:  # noqa: BLE001
+            self.apps_failed.emit(str(exc))
 
 
 class ExecutionWorker(QThread):

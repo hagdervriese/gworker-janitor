@@ -43,6 +43,7 @@ Inherits your native KDE Plasma 6 Breeze Light / Dark palette with a **1/3 Resul
 - One-click **Scan Now** (online or `--offline`)
 - **Build Janitor Report** (`agy`) triage panel + **"Open in `agy` (Konsole)"** handoff
 - Reviewable **Review Fixes** dialog with exact command preview and Snapper checkpoint toggle
+- **Installed Apps** review dialog (graphical apps only, silently sorted least-used first via KDE Plasma activity data, single-app Uninstall with Snapper checkpoint and automatic health re-scan)
 - Built-in **Language** switcher (`Auto` / `English` / `Deutsch`) covering GUI, CLI, KDE notifications, and `agy` replies
 - Built-in **Watcher** cadence selector (`Off` / `Daily` / `Weekly`)
 

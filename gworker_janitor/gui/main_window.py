@@ -38,6 +38,7 @@ from gworker_janitor.core.models import HealthReport, RemediationAction, Severit
 from gworker_janitor.gui.widgets import (
     CheckRowWidget,
     HealthCard,
+    InstalledAppsDialog,
     JournalIgnoreDialog,
     RemediationDialog,
     StatusPill,
@@ -142,6 +143,11 @@ class MainWindow(QMainWindow):
         self._scan_btn = QPushButton(tr("gui.scan_now"))
         self._scan_btn.clicked.connect(self.start_scan)
         bl.addWidget(self._scan_btn)
+
+        self._apps_btn = QPushButton(tr("gui.apps_btn"))
+        self._apps_btn.setToolTip(tr("gui.apps_tooltip"))
+        self._apps_btn.clicked.connect(self._open_installed_apps_dialog)
+        bl.addWidget(self._apps_btn)
 
         self._fixes_btn = QPushButton(tr("gui.review_fixes", count=0))
         self._fixes_btn.setEnabled(False)
@@ -400,6 +406,8 @@ class MainWindow(QMainWindow):
         self._offline_cb.setText(tr("gui.offline"))
         self._offline_cb.setToolTip(tr("gui.offline_tooltip"))
         self._scan_btn.setText(tr("gui.scan_now"))
+        self._apps_btn.setText(tr("gui.apps_btn"))
+        self._apps_btn.setToolTip(tr("gui.apps_tooltip"))
         self._update_fixes_button()
 
         self._cp_title.setText(tr("gui.copilot_title"))
@@ -702,6 +710,16 @@ class MainWindow(QMainWindow):
         actions = self._combined_remediations()
         self._fixes_btn.setText(tr("gui.review_fixes", count=len(actions)))
         self._fixes_btn.setEnabled(bool(actions))
+
+    def _open_installed_apps_dialog(self) -> None:
+        dlg = InstalledAppsDialog(
+            snapper_config=self._config.snapper_config,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.uninstalls_launched:
+            self.statusBar().showMessage(tr("apps.status_rescan"))
+            self.start_scan()
 
     def _open_remediation_dialog(self) -> None:
         actions = self._combined_remediations()

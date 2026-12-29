@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import html
 import json
-
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QIcon, QMouseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -28,11 +28,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gworker_janitor.collectors.apps import InstalledApp
 from gworker_janitor.collectors.system import format_journal_errors_txt, matches_ignore_pattern
 from gworker_janitor.core.i18n import tr, tr_category, tr_check, tr_check_summary, tr_severity
 from gworker_janitor.core.models import CategorySummary, CheckResult, RemediationAction, Severity
 from gworker_janitor.gui.theme import is_dark_palette, severity_colors, severity_dot_color
-from gworker_janitor.service.executor import ExecutionPlan, build_execution_plan
+from gworker_janitor.gui.workers import AppsDiscoveryWorker
+from gworker_janitor.service.executor import ExecutionPlan, build_execution_plan, execute_plan
 
 
 class StatusPill(QLabel):
@@ -404,6 +406,7 @@ class RemediationDialog(QDialog):
         actions: list[RemediationAction],
         *,
         snapper_config: str = "root",
+        preselect_all: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -454,6 +457,8 @@ class RemediationDialog(QDialog):
                 tag_str = f"  [{', '.join(tags)}]" if tags else ""
 
                 cb = QCheckBox(f"{action.title}{tag_str}")
+                if preselect_all:
+                    cb.setChecked(True)
                 cb.toggled.connect(self._refresh_preview)
                 bl.addWidget(cb)
 
@@ -543,3 +548,192 @@ class RemediationDialog(QDialog):
         )
         self.prefer_konsole = self._konsole_cb.isChecked() or self.execution_plan.interactive_only
         self.accept()
+
+
+def _resolve_app_icon(icon_spec: str) -> QIcon:
+    if icon_spec:
+        p = Path(icon_spec)
+        if p.is_file():
+            return QIcon(str(p))
+        themed = QIcon.fromTheme(icon_spec)
+        if not themed.isNull():
+            return themed
+    return QIcon.fromTheme("application-x-executable")
+
+
+class InstalledAppsDialog(QDialog):
+    """Minimalist installed graphical apps review dialog (sorted least-used first).
+
+    Intentionally hides raw usage metrics and provides NO 'Remove All' action:
+    each app card offers only an individual, confirmation-gated Uninstall button.
+    """
+
+    def __init__(
+        self,
+        *,
+        snapper_config: str = "root",
+        initial_apps: list[InstalledApp] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("apps.title"))
+        self.resize(660, 560)
+
+        self._snapper_config = snapper_config
+        self._apps: list[InstalledApp] = []
+        self._worker: AppsDiscoveryWorker | None = None
+        self.uninstalls_launched: bool = False
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        intro = QLabel(tr("apps.intro"))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        # Search bar + Refresh button (no source filter, no Remove All)
+        controls = QHBoxLayout()
+        self._filter_input = QLineEdit()
+        self._filter_input.setClearButtonEnabled(True)
+        self._filter_input.setPlaceholderText(tr("apps.filter_placeholder"))
+        self._filter_input.textChanged.connect(self._render_cards)
+        controls.addWidget(self._filter_input, 1)
+
+        self._refresh_btn = QPushButton(tr("apps.refresh_btn"))
+        self._refresh_btn.clicked.connect(self.reload_apps)
+        controls.addWidget(self._refresh_btn)
+        layout.addLayout(controls)
+
+        # Scrollable list of app cards
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._cards_container = QWidget()
+        self._cards_layout = QVBoxLayout(self._cards_container)
+        self._cards_layout.setContentsMargins(0, 0, 4, 0)
+        self._cards_layout.setSpacing(6)
+        self._cards_layout.addStretch(1)
+        scroll.setWidget(self._cards_container)
+        layout.addWidget(scroll, 1)
+
+        # Footer status + Close button
+        footer = QHBoxLayout()
+        self._status_lbl = QLabel(tr("apps.loading"))
+        self._status_lbl.setObjectName("MutedLabel")
+        self._status_lbl.setWordWrap(True)
+        footer.addWidget(self._status_lbl, 1)
+
+        close_btn = QPushButton(tr("apps.close_btn"))
+        close_btn.clicked.connect(self.accept)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+        if initial_apps is not None:
+            self._on_apps_loaded(initial_apps)
+        else:
+            self.reload_apps()
+
+    def reload_apps(self) -> None:
+        if self._worker and self._worker.isRunning():
+            return
+        self._refresh_btn.setEnabled(False)
+        self._status_lbl.setText(tr("apps.loading"))
+        self._worker = AppsDiscoveryWorker()
+        self._worker.apps_loaded.connect(self._on_apps_loaded)
+        self._worker.apps_failed.connect(self._on_apps_failed)
+        self._worker.start()
+
+    def _on_apps_loaded(self, apps: list[InstalledApp]) -> None:
+        self._apps = list(apps)
+        self._refresh_btn.setEnabled(True)
+        self._status_lbl.setText(tr("apps.status_count", count=len(self._apps)))
+        self._render_cards()
+
+    def _on_apps_failed(self, err: str) -> None:
+        self._refresh_btn.setEnabled(True)
+        self._status_lbl.setText(err)
+
+    def _render_cards(self) -> None:
+        while self._cards_layout.count():
+            item = self._cards_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        query = self._filter_input.text().strip().lower()
+        visible = [
+            app
+            for app in self._apps
+            if not query
+            or query in app.name.lower()
+            or query in app.comment.lower()
+            or query in app.id.lower()
+        ]
+
+        if not self._apps:
+            empty = QLabel(tr("apps.empty"))
+            empty.setObjectName("MutedLabel")
+            self._cards_layout.addWidget(empty)
+        elif not visible:
+            none_lbl = QLabel(tr("apps.no_matches"))
+            none_lbl.setObjectName("MutedLabel")
+            self._cards_layout.addWidget(none_lbl)
+        else:
+            for app in visible:
+                self._cards_layout.addWidget(self._build_app_card(app))
+        self._cards_layout.addStretch(1)
+
+    def _build_app_card(self, app: InstalledApp) -> QFrame:
+        card = QFrame()
+        card.setObjectName("CheckRow")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(10)
+
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(_resolve_app_icon(app.icon).pixmap(32, 32))
+        icon_lbl.setFixedSize(32, 32)
+        row.addWidget(icon_lbl)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+
+        name_lbl = QLabel(f"<b>{html.escape(app.name)}</b>")
+        name_lbl.setWordWrap(True)
+        text_col.addWidget(name_lbl)
+
+        if app.comment:
+            desc_lbl = QLabel(app.comment)
+            desc_lbl.setObjectName("MutedLabel")
+            desc_lbl.setWordWrap(True)
+            text_col.addWidget(desc_lbl)
+
+        row.addLayout(text_col, 1)
+
+        uninstall_btn = QPushButton(tr("apps.uninstall_btn"))
+        uninstall_btn.clicked.connect(lambda _checked=False, a=app: self._confirm_uninstall(a))
+        row.addWidget(uninstall_btn)
+
+        return card
+
+    def _confirm_uninstall(self, app: InstalledApp) -> None:
+        dlg = RemediationDialog(
+            [app.uninstall_action],
+            snapper_config=self._snapper_config,
+            preselect_all=True,
+            parent=self,
+        )
+        if dlg.exec() != RemediationDialog.DialogCode.Accepted or not dlg.execution_plan:
+            return
+
+        res = execute_plan(dlg.execution_plan, confirmed=True, prefer_konsole=dlg.prefer_konsole)
+        if res.ok:
+            self.uninstalls_launched = True
+            self._status_lbl.setText(tr("apps.status_launched", name=app.name))
+        else:
+            QMessageBox.warning(
+                self,
+                tr("gui.dlg_exec_err_title"),
+                res.stderr or f"Exit code {res.returncode}.",
+            )

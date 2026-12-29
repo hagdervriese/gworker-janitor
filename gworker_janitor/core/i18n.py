@@ -114,7 +114,25 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.offline": "Offline",
         "gui.offline_tooltip": "Skip network checks (Arch News, Chrome API, appima check)",
         "gui.scan_now": "Scan Now",
+        "gui.apps_btn": "Apps…",
+        "gui.apps_tooltip": "Review installed graphical apps (least used first) and remove unwanted ones",
         "gui.review_fixes": "Review Fixes ({count})",
+        # Installed Apps Dialog
+        "apps.title": "Installed Apps — gWorker Janitor",
+        "apps.intro": (
+            "Your installed graphical applications, sorted with the least-used apps at the top. "
+            "Review and remove apps you no longer need. Core desktop and system packages are hidden."
+        ),
+        "apps.filter_placeholder": "Filter apps…",
+        "apps.loading": "Loading installed graphical apps…",
+        "apps.empty": "No removable graphical applications found.",
+        "apps.no_matches": "No apps match your filter.",
+        "apps.uninstall_btn": "Uninstall",
+        "apps.refresh_btn": "Refresh",
+        "apps.close_btn": "Close",
+        "apps.status_count": "{count} graphical app(s) — least used at top",
+        "apps.status_launched": "Opened uninstall for {name} in Konsole. Click Refresh after it completes.",
+        "apps.status_rescan": "App changes detected — refreshing system health scan…",
         "gui.details_show": "Details",
         "gui.details_hide": "Hide",
         "gui.click_for_details": "Click to expand details",
@@ -306,7 +324,25 @@ _CATALOG: dict[str, dict[str, str]] = {
         "gui.offline": "Offline",
         "gui.offline_tooltip": "Netzwerkprüfungen überspringen (Arch News, Chrome-API, appima check)",
         "gui.scan_now": "Jetzt scannen",
+        "gui.apps_btn": "Apps…",
+        "gui.apps_tooltip": "Installierte Desktop-Apps prüfen (am wenigsten genutzt zuerst) und nicht benötigte entfernen",
         "gui.review_fixes": "Fixes prüfen ({count})",
+        # Installed Apps Dialog
+        "apps.title": "Installierte Apps — gWorker Janitor",
+        "apps.intro": (
+            "Deine installierten Desktop-Anwendungen, sortiert mit den am wenigsten genutzten Apps oben. "
+            "Prüfe und entferne Apps, die du nicht mehr brauchst. Wichtige System- und Desktop-Pakete sind ausgeblendet."
+        ),
+        "apps.filter_placeholder": "Apps filtern…",
+        "apps.loading": "Lade installierte Desktop-Apps…",
+        "apps.empty": "Keine entfernbaren Desktop-Anwendungen gefunden.",
+        "apps.no_matches": "Keine Apps entsprechen dem Filter.",
+        "apps.uninstall_btn": "Entfernen",
+        "apps.refresh_btn": "Aktualisieren",
+        "apps.close_btn": "Schließen",
+        "apps.status_count": "{count} Desktop-App(s) — am wenigsten genutzt oben",
+        "apps.status_launched": "Deinstallation für {name} in Konsole gestartet. Danach ‚Aktualisieren‘ klicken.",
+        "apps.status_rescan": "App-Änderungen erkannt — starte neuen System-Scan…",
         "gui.details_show": "Details",
         "gui.details_hide": "Ausblenden",
         "gui.click_for_details": "Klicken für Details",
