@@ -7,6 +7,7 @@ Checks:
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections import Counter
@@ -144,27 +145,122 @@ def matches_ignore_pattern(message: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def _decode_journal_field(value: object) -> str:
+    """Safely decode a journalctl JSON field (string, byte-array, or None)."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        raw = bytes(b for b in value if isinstance(b, int) and 0 <= b <= 255)
+        return raw.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _format_realtime_usec(value: object) -> str:
+    """Format journald `__REALTIME_TIMESTAMP` (microseconds since epoch) as ISO-8601."""
+    try:
+        usec = int(str(value))
+        dt = datetime.fromtimestamp(usec / 1_000_000, tz=timezone.utc).astimezone()
+        return dt.isoformat(timespec="seconds")
+    except (ValueError, OSError, OverflowError):
+        return ""
+
+
+def _extract_stack_frames(message: str, *, max_frames: int = 6) -> list[str]:
+    """Extract top stack trace frames from a systemd-coredump MESSAGE."""
+    frames: list[str] = []
+    for raw in message.splitlines():
+        line = raw.strip()
+        if line.startswith("#") and len(line) > 2 and line[1].isdigit():
+            frames.append(line[:180])
+            if len(frames) >= max_frames:
+                break
+    return frames
+
+
+def _parse_journal_json_entry(obj: dict[str, object]) -> tuple[str, str, dict[str, object] | None] | None:
+    """Convert one `journalctl -o json` object into (normalized_msg, sample_line, extra_meta)."""
+    ident = _decode_journal_field(obj.get("SYSLOG_IDENTIFIER") or obj.get("_COMM")).strip() or "system"
+    raw_msg = _decode_journal_field(obj.get("MESSAGE"))
+    first_line = next((ln.strip() for ln in raw_msg.splitlines() if ln.strip()), "")
+    ts = _format_realtime_usec(obj.get("__REALTIME_TIMESTAMP"))
+
+    cd_comm = _decode_journal_field(obj.get("COREDUMP_COMM")).strip()
+    cd_exe = _decode_journal_field(obj.get("COREDUMP_EXE")).strip()
+    cd_cmd = " ".join(_decode_journal_field(obj.get("COREDUMP_CMDLINE")).split())
+    is_coredump = ident == "systemd-coredump" or bool(cd_comm or cd_cmd)
+
+    if is_coredump:
+        headline = (
+            re.sub(r"\bProcess\s+\d+\b", "Process *", first_line)
+            if first_line
+            else f"{cd_comm or 'process'} dumped core"
+        )
+        context = cd_cmd[:140] if cd_cmd else cd_exe
+        suffix = f" [{context}]" if context else ""
+        normalized = f"{ident}[*]: {headline}{suffix}"
+        sample = f"{ts} {ident}: {first_line or headline}{suffix}".strip()
+
+        extra: dict[str, object] = {}
+        if cd_comm:
+            extra["comm"] = cd_comm
+        if cd_exe:
+            extra["exe"] = cd_exe
+        if cd_cmd:
+            extra["cmdline"] = cd_cmd[:300]
+        frames = _extract_stack_frames(raw_msg)
+        if frames:
+            extra["stack_frames"] = frames
+        return normalized, sample, (extra or None)
+
+    if not first_line:
+        return None
+
+    prefix = "kernel:" if ident == "kernel" else f"{ident}[*]:"
+    normalized = f"{prefix} {first_line}"
+    normalized = re.sub(r"\[\d+\]:", "[*]:", normalized)
+    sample = f"{ts} {ident}: {first_line}".strip()
+    return normalized, sample, None
+
+
 def parse_journal_errors(
     stdout: str,
     *,
     max_groups: int = 25,
     ignore_patterns: Sequence[str] = (),
 ) -> dict[str, object]:
-    """Group and deduplicate error lines from `journalctl -b -p err`, filtering ignored patterns."""
+    """Group and deduplicate entries from `journalctl -b -p err` (NDJSON or short-iso)."""
     total_lines = 0
     ignored_lines = 0
     counts: Counter[str] = Counter()
     ignored_counts: Counter[str] = Counter()
     samples: dict[str, str] = {}
+    coredump_meta: dict[str, dict[str, object]] = {}
 
     for raw in stdout.splitlines():
         line = raw.strip()
         if not line or line.startswith("-- "):
             continue
-        match = _JOURNAL_PREFIX_RE.match(line)
-        body = match.group(1) if match else line
-        # Normalize PIDs so identical messages collapse cleanly
-        normalized = re.sub(r"\[\d+\]:", "[*]:", body)
+
+        extra: dict[str, object] | None = None
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                obj = None
+            if isinstance(obj, dict):
+                parsed_entry = _parse_journal_json_entry(obj)
+                if parsed_entry is None:
+                    continue
+                normalized, sample, extra = parsed_entry
+            else:
+                continue
+        else:
+            match = _JOURNAL_PREFIX_RE.match(line)
+            body = match.group(1) if match else line
+            normalized = re.sub(r"\[\d+\]:", "[*]:", body)
+            sample = line
 
         if ignore_patterns and matches_ignore_pattern(normalized, ignore_patterns):
             ignored_lines += 1
@@ -174,12 +270,24 @@ def parse_journal_errors(
         total_lines += 1
         counts[normalized] += 1
         if normalized not in samples:
-            samples[normalized] = line
+            samples[normalized] = sample
+        if extra and (
+            normalized not in coredump_meta
+            or ("stack_frames" in extra and "stack_frames" not in coredump_meta[normalized])
+        ):
+            coredump_meta[normalized] = extra
 
-    top = [
-        {"message": msg, "count": cnt, "sample": samples[msg]}
-        for msg, cnt in counts.most_common(max_groups)
-    ]
+    top: list[dict[str, object]] = []
+    for msg, cnt in counts.most_common(max_groups):
+        entry: dict[str, object] = {
+            "message": msg,
+            "count": cnt,
+            "sample": samples[msg],
+        }
+        if msg in coredump_meta:
+            entry["coredump"] = coredump_meta[msg]
+        top.append(entry)
+
     return {
         "total_lines": total_lines,
         "unique_count": len(counts),
@@ -197,7 +305,7 @@ def collect_journal_errors(
     t0 = time.monotonic()
     cfg = config or JanitorConfig()
     res = runner(
-        ["journalctl", "-b", "-p", "err", "--no-pager", "-o", "short-iso", "-n", "500"],
+        ["journalctl", "-b", "-p", "err", "--no-pager", "-o", "json", "-n", "500"],
         timeout=6.0,
     )
     ms = int((time.monotonic() - t0) * 1000)

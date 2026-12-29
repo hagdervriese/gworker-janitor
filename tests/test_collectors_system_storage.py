@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ class TestSystemAndStorageCollectors(unittest.TestCase):
         self.assertIn("foo.service", res.summary)
 
     def test_journal_errors_deduplication(self) -> None:
-        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "short-iso", "-n", "500")
+        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "json", "-n", "500")
         out = (
             "2026-12-06T13:49:11+0100 Workstation kernel: amdgpu: Unsupported format RA24\n"
             "2026-12-06T13:49:12+0100 Workstation kernel: amdgpu: Unsupported format RA24\n"
@@ -94,7 +95,7 @@ class TestSystemAndStorageCollectors(unittest.TestCase):
         self.assertEqual(res.details["ignored_lines"], 0)
 
     def test_journal_errors_ignore_patterns_substring_and_regex(self) -> None:
-        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "short-iso", "-n", "500")
+        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "json", "-n", "500")
         out = (
             "2026-12-27T08:18:57+0100 Workstation kernel: amdgpu: Unsupported screen format RA24\n"
             "2026-12-27T08:19:12+0100 Workstation kernel: amdgpu: Unsupported screen format RA24\n"
@@ -132,6 +133,69 @@ class TestSystemAndStorageCollectors(unittest.TestCase):
         self.assertEqual(res_all.details["ignored_lines"], 4)
         self.assertIn("(4 ignored)", res_all.summary)
         self.assertEqual(res_all.remediations, [])
+
+    def test_journal_errors_json_coredump_collapses_stack_and_keeps_cmdline(self) -> None:
+        cmd = ("journalctl", "-b", "-p", "err", "--no-pager", "-o", "json", "-n", "500")
+        long_trace = (
+            "Process 7232 (python3) of user 1000 dumped core.\n\n"
+            "Stack trace of thread 31:\n"
+            + "\n".join(f"#{i}  0x00007f5af009a{i:03x} frame{i} (libQt6Core.so.6 + 0x{i:x})" for i in range(40))
+        )
+        ndjson = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "SYSLOG_IDENTIFIER": "systemd-coredump",
+                        "COREDUMP_COMM": "python3",
+                        "COREDUMP_EXE": "/usr/bin/python3.14",
+                        "COREDUMP_CMDLINE": "python3 -m unittest tests.test_gui_smoke -v",
+                        "MESSAGE": long_trace,
+                        "__REALTIME_TIMESTAMP": "1798556403355846",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "SYSLOG_IDENTIFIER": "systemd-coredump",
+                        "COREDUMP_COMM": "python3",
+                        "COREDUMP_EXE": "/usr/bin/python3.14",
+                        "COREDUMP_CMDLINE": "python3 -m unittest tests.test_gui_smoke -v",
+                        "MESSAGE": None,  # oversized MESSAGE omitted by journald
+                        "__REALTIME_TIMESTAMP": "1798556395787365",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "SYSLOG_IDENTIFIER": "kernel",
+                        "MESSAGE": [65, 77, 68, 32, 69, 82, 82],  # byte array "AMD ERR"
+                        "__REALTIME_TIMESTAMP": "1798556400000000",
+                    }
+                ),
+            ]
+        )
+        runner = _mock_runner({cmd: CommandResult(list(cmd), 0, ndjson, "")})
+        res = collect_journal_errors(runner)
+
+        # Must count 3 entries (NOT 40+ stack trace lines -> stays YELLOW, never false RED!)
+        self.assertEqual(res.severity, Severity.YELLOW)
+        self.assertEqual(res.details["total_lines"], 3)
+        self.assertLessEqual(res.details["unique_count"], 3)
+
+        msgs = [e["message"] for e in res.details["top_errors"]]
+        self.assertTrue(any("tests.test_gui_smoke" in m for m in msgs))
+        self.assertTrue(any("kernel: AMD ERR" in m for m in msgs))
+
+        # Coredump metadata & top stack frames preserved for agy triage
+        cd_entry = next(e for e in res.details["top_errors"] if "coredump" in e)
+        self.assertEqual(cd_entry["coredump"]["exe"], "/usr/bin/python3.14")
+        self.assertEqual(len(cd_entry["coredump"]["stack_frames"]), 6)
+
+        # Ignore pattern matching COREDUMP_CMDLINE filters both coredumps cleanly
+        res_ign = collect_journal_errors(
+            runner,
+            config=JanitorConfig(journal_ignore_patterns=["test_gui_smoke"]),
+        )
+        self.assertEqual(res_ign.details["total_lines"], 1)
+        self.assertEqual(res_ign.details["ignored_lines"], 2)
 
     def test_format_journal_errors_txt(self) -> None:
         txt = format_journal_errors_txt(
