@@ -127,6 +127,38 @@ class TestModelsAndConfig(unittest.TestCase):
             self.assertEqual(loaded.snapper_crit_count, 100)
             self.assertEqual(loaded.watcher_schedule, "daily")
 
+    def test_cancel_active_readonly_commands_unblocks_worker_thread(self) -> None:
+        import sys
+        import threading
+        import time
+
+        from gworker_janitor.core.command import cancel_active_readonly_commands, run_readonly
+
+        results: list[object] = []
+        t_ident: list[int] = []
+
+        def worker() -> None:
+            t_ident.append(threading.get_ident())
+            res = run_readonly([sys.executable, "-c", "import time; time.sleep(10)"], timeout=15.0)
+            results.append(res)
+
+        t = threading.Thread(target=worker)
+        t.start()
+        # Wait briefly for subprocess to spawn and register
+        deadline = time.monotonic() + 2.0
+        killed = 0
+        while time.monotonic() < deadline and killed == 0:
+            if t_ident:
+                killed = cancel_active_readonly_commands(t_ident[0])
+            if killed == 0:
+                time.sleep(0.02)
+
+        t.join(timeout=3.0)
+        self.assertFalse(t.is_alive(), "Worker thread should exit immediately after cancellation")
+        self.assertEqual(killed, 1)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0].ok)
+
 
 if __name__ == "__main__":
     unittest.main()

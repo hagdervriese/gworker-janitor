@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import html
+import subprocess
 
-from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -43,7 +45,13 @@ from gworker_janitor.gui.widgets import (
     RemediationDialog,
     StatusPill,
 )
-from gworker_janitor.gui.workers import AgyAuthWorker, ExecutionWorker, ScanWorker, TriageWorker
+from gworker_janitor.gui.workers import (
+    AgyAuthWorker,
+    ExecutionWorker,
+    ScanWorker,
+    TriageWorker,
+    stop_worker,
+)
 from gworker_janitor.service.executor import ExecutionResult
 from gworker_janitor.service.watcher import disable_watcher, enable_watcher, get_watcher_status
 
@@ -68,18 +76,33 @@ class MainWindow(QMainWindow):
         self._triage_worker: TriageWorker | None = None
         self._auth_worker: AgyAuthWorker | None = None
         self._exec_worker: ExecutionWorker | None = None
-        self._login_proc: QProcess | None = None
+        self._login_proc: subprocess.Popen[bytes] | None = None
+        self._login_poll_timer = QTimer(self)
+        self._login_poll_timer.setInterval(500)
+        self._login_poll_timer.timeout.connect(self._poll_login_proc)
         self._announce_next_auth: bool = False
+        self._closing: bool = False
 
         self._build_ui()
         self._sync_watcher_selector()
         self._sync_language_selector()
 
         # Apply exact 1/3 left · 2/3 right split once geometry is realized, then scan
-        QTimer.singleShot(0, self._apply_initial_split)
-        QTimer.singleShot(80, self.start_scan)
+        self._split_timer = QTimer(self)
+        self._split_timer.setSingleShot(True)
+        self._split_timer.timeout.connect(self._apply_initial_split)
+        self._split_timer.start(0)
+
+        self._init_scan_timer = QTimer(self)
+        self._init_scan_timer.setSingleShot(True)
+        self._init_scan_timer.timeout.connect(self.start_scan)
+        self._init_scan_timer.start(80)
+
+        self._init_auth_timer = QTimer(self)
+        self._init_auth_timer.setSingleShot(True)
+        self._init_auth_timer.timeout.connect(self.check_agy_connection)
         if self._agy_status.available:
-            QTimer.singleShot(150, self.check_agy_connection)
+            self._init_auth_timer.start(150)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -323,7 +346,7 @@ class MainWindow(QMainWindow):
 
     def check_agy_connection(self, *, announce: bool = False) -> None:
         """Asynchronously check `agy` sign-in state (0 AI tokens; skipped in Offline mode)."""
-        if not self._agy_status.available or self._offline_cb.isChecked():
+        if self._closing or not self._agy_status.available or self._offline_cb.isChecked():
             return
         if self._auth_worker and self._auth_worker.isRunning():
             return
@@ -336,6 +359,8 @@ class MainWindow(QMainWindow):
         self._auth_worker.start()
 
     def _on_agy_auth_checked(self, status: AgyStatus) -> None:
+        if self._closing:
+            return
         self._agy_status = status
         self._recheck_agy_btn.setEnabled(True)
         self._sync_agy_status_ui()
@@ -367,14 +392,22 @@ class MainWindow(QMainWindow):
             )
             return
         cmd = build_agy_login_konsole_command(agy_binary=self._agy_status.binary_path)
-        proc = QProcess(self)
-        proc.finished.connect(lambda _code, _st: self.check_agy_connection(announce=True))
-        proc.start(cmd[0], cmd[1:])
-        if not proc.waitForStarted(3000):
+        try:
+            self._login_proc = subprocess.Popen(cmd, start_new_session=True)
+        except OSError:
             QMessageBox.warning(self, tr("gui.agy_auth_dlg_title"), "`konsole` could not be launched.")
             return
-        self._login_proc = proc
+        self._login_poll_timer.start()
         self.statusBar().showMessage(tr("gui.status_agy_login_opened"))
+
+    def _poll_login_proc(self) -> None:
+        if self._closing or self._login_proc is None:
+            self._login_poll_timer.stop()
+            return
+        if self._login_proc.poll() is not None:
+            self._login_poll_timer.stop()
+            self._login_proc = None
+            self.check_agy_connection(announce=True)
 
     # ------------------------------------------------------------------
     # Live Language Switching (Auto / English / Deutsch)
@@ -442,7 +475,7 @@ class MainWindow(QMainWindow):
     # Layer 1 Scanning
     # ------------------------------------------------------------------
     def start_scan(self) -> None:
-        if self._scan_worker and self._scan_worker.isRunning():
+        if self._closing or (self._scan_worker and self._scan_worker.isRunning()):
             return
         self._scan_btn.setEnabled(False)
         self._triage_btn.setEnabled(False)
@@ -524,6 +557,8 @@ class MainWindow(QMainWindow):
         self._expanded_row = row
 
     def _on_scan_finished(self, report: HealthReport) -> None:
+        if self._closing:
+            return
         self._report = report
         self._scan_btn.setEnabled(True)
         self._triage_btn.setEnabled(self._agy_status.available)
@@ -550,6 +585,8 @@ class MainWindow(QMainWindow):
         )
 
     def _on_scan_failed(self, err: str) -> None:
+        if self._closing:
+            return
         self._scan_btn.setEnabled(True)
         self._overall_pill.set_status(Severity.RED, tr("sev.error"))
         self.statusBar().showMessage(tr("gui.status_scan_failed", err=err))
@@ -563,7 +600,7 @@ class MainWindow(QMainWindow):
     # Layer 2 Antigravity CLI (`agy`) Triage & Konsole Handoff
     # ------------------------------------------------------------------
     def start_triage(self) -> None:
-        if not self._report:
+        if self._closing or not self._report:
             return
         if self._triage_worker and self._triage_worker.isRunning():
             return
@@ -640,6 +677,8 @@ class MainWindow(QMainWindow):
         self._triage_meta.setText(" · ".join(meta))
 
     def _on_triage_finished(self, result: TriageResult) -> None:
+        if self._closing:
+            return
         self._triage = result
         self._triage_btn.setEnabled(True)
         self._triage_btn.setText(tr("gui.ask_janitor"))
@@ -666,6 +705,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(tr("gui.status_triage_done"))
 
     def _on_triage_failed(self, err: str) -> None:
+        if self._closing:
+            return
         self._triage_btn.setEnabled(True)
         self._triage_btn.setText(tr("gui.ask_janitor"))
         self._triage_view.setPlainText(tr("cli.triage_failed", err=err))
@@ -722,6 +763,8 @@ class MainWindow(QMainWindow):
             self.start_scan()
 
     def _open_remediation_dialog(self) -> None:
+        if self._closing or (self._exec_worker and self._exec_worker.isRunning()):
+            return
         actions = self._combined_remediations()
         dlg = RemediationDialog(
             actions,
@@ -738,6 +781,8 @@ class MainWindow(QMainWindow):
         self._exec_worker.start()
 
     def _on_exec_finished(self, res: ExecutionResult) -> None:
+        if self._closing:
+            return
         self._update_fixes_button()
         if res.launched_in_konsole:
             self.statusBar().showMessage(tr("gui.status_exec_konsole"))
@@ -773,3 +818,33 @@ class MainWindow(QMainWindow):
         if not ok:
             QMessageBox.warning(self, tr("gui.dlg_watcher_title"), msg)
             self._sync_watcher_selector()
+
+    # ------------------------------------------------------------------
+    # Clean QThread / QProcess Shutdown Hardening
+    # ------------------------------------------------------------------
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Stop startup timers and wait cleanly for any running background QThreads."""
+        self._closing = True
+        for timer in (
+            self._split_timer,
+            self._init_scan_timer,
+            self._init_auth_timer,
+            self._login_poll_timer,
+        ):
+            timer.stop()
+
+        # Leave any detached Konsole login window undisturbed in its own session
+        self._login_proc = None
+
+        # Cancel in-flight read-only subprocesses (including ThreadPoolExecutor scans)
+        # so all background QThread workers finish cleanly before window teardown.
+        for attr in ("_scan_worker", "_auth_worker", "_triage_worker"):
+            worker = getattr(self, attr)
+            setattr(self, attr, None)
+            stop_worker(worker, timeout_ms=3000, cancel_readonly=True, cancel_all_readonly=True)
+
+        exec_worker = self._exec_worker
+        self._exec_worker = None
+        stop_worker(exec_worker, timeout_ms=3000, cancel_readonly=False)
+
+        super().closeEvent(event)

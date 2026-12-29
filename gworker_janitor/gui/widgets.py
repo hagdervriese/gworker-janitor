@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QIcon, QMouseEvent
+from PySide6.QtGui import QCloseEvent, QIcon, QMouseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -33,7 +33,7 @@ from gworker_janitor.collectors.system import format_journal_errors_txt, matches
 from gworker_janitor.core.i18n import tr, tr_category, tr_check, tr_check_summary, tr_severity
 from gworker_janitor.core.models import CategorySummary, CheckResult, RemediationAction, Severity
 from gworker_janitor.gui.theme import is_dark_palette, severity_colors, severity_dot_color
-from gworker_janitor.gui.workers import AppsDiscoveryWorker
+from gworker_janitor.gui.workers import AppsDiscoveryWorker, stop_worker
 from gworker_janitor.service.executor import ExecutionPlan, build_execution_plan, execute_plan
 
 
@@ -582,6 +582,7 @@ class InstalledAppsDialog(QDialog):
         self._snapper_config = snapper_config
         self._apps: list[InstalledApp] = []
         self._worker: AppsDiscoveryWorker | None = None
+        self._closing: bool = False
         self.uninstalls_launched: bool = False
 
         layout = QVBoxLayout(self)
@@ -634,7 +635,7 @@ class InstalledAppsDialog(QDialog):
             self.reload_apps()
 
     def reload_apps(self) -> None:
-        if self._worker and self._worker.isRunning():
+        if self._closing or (self._worker and self._worker.isRunning()):
             return
         self._refresh_btn.setEnabled(False)
         self._status_lbl.setText(tr("apps.loading"))
@@ -643,13 +644,37 @@ class InstalledAppsDialog(QDialog):
         self._worker.apps_failed.connect(self._on_apps_failed)
         self._worker.start()
 
+    def _stop_worker(self) -> None:
+        self._closing = True
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            try:
+                worker.apps_loaded.disconnect(self._on_apps_loaded)
+                worker.apps_failed.disconnect(self._on_apps_failed)
+            except (RuntimeError, TypeError):
+                pass
+            stop_worker(worker, timeout_ms=3000, cancel_readonly=True)
+
+    def done(self, result: int) -> None:
+        self._stop_worker()
+        super().done(result)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._stop_worker()
+        super().closeEvent(event)
+
     def _on_apps_loaded(self, apps: list[InstalledApp]) -> None:
+        if self._closing:
+            return
         self._apps = list(apps)
         self._refresh_btn.setEnabled(True)
         self._status_lbl.setText(tr("apps.status_count", count=len(self._apps)))
         self._render_cards()
 
     def _on_apps_failed(self, err: str) -> None:
+        if self._closing:
+            return
         self._refresh_btn.setEnabled(True)
         self._status_lbl.setText(err)
 

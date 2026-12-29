@@ -5,9 +5,40 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
+
+
+_PROC_LOCK = threading.Lock()
+_ACTIVE_READONLY_PROCS: dict[int, set[subprocess.Popen[str]]] = {}
+
+
+def cancel_active_readonly_commands(thread_id: int | None = None) -> int:
+    """Terminate in-flight read-only subprocesses for one thread (or all threads if None).
+
+    Used during GUI dialog/window shutdown so background QThread workers unblock
+    immediately and exit cleanly instead of hitting Qt's running-thread abort.
+    """
+    procs: list[subprocess.Popen[str]] = []
+    with _PROC_LOCK:
+        if thread_id is None:
+            for group in _ACTIVE_READONLY_PROCS.values():
+                procs.extend(group)
+        else:
+            procs.extend(_ACTIVE_READONLY_PROCS.get(thread_id, ()))
+
+    terminated = 0
+    for proc in procs:
+        if proc.poll() is not None:
+            continue
+        try:
+            proc.terminate()
+            terminated += 1
+        except OSError:
+            pass
+    return terminated
 
 
 @dataclass(slots=True)
@@ -58,20 +89,24 @@ def run_readonly(
     if env_extra:
         env.update(env_extra)
 
+    tid = threading.get_ident()
+    proc: subprocess.Popen[str] | None = None
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
             env=env,
-            check=False,
         )
+        with _PROC_LOCK:
+            _ACTIVE_READONLY_PROCS.setdefault(tid, set()).add(proc)
+        stdout, stderr = proc.communicate(timeout=timeout)
         return CommandResult(
             args=cmd,
-            returncode=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
+            returncode=proc.returncode if proc.returncode is not None else 1,
+            stdout=stdout or "",
+            stderr=stderr or "",
         )
     except FileNotFoundError:
         return CommandResult(
@@ -81,16 +116,33 @@ def run_readonly(
             stderr=f"Command not found: {cmd[0]}",
             not_found=True,
         )
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+    except subprocess.TimeoutExpired:
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                out, err = proc.communicate(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                out, err = "", ""
+        else:
+            out, err = "", ""
         return CommandResult(
             args=cmd,
             returncode=124,
-            stdout=out,
+            stdout=out or "",
             stderr=err or f"Timed out after {timeout}s",
             timed_out=True,
         )
+    finally:
+        if proc is not None:
+            with _PROC_LOCK:
+                group = _ACTIVE_READONLY_PROCS.get(tid)
+                if group is not None:
+                    group.discard(proc)
+                    if not group:
+                        _ACTIVE_READONLY_PROCS.pop(tid, None)
 
 
 _SIZE_RE = re.compile(

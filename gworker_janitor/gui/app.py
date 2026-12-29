@@ -13,6 +13,7 @@ from gworker_janitor.core.config import load_config
 from gworker_janitor.core.i18n import set_language
 from gworker_janitor.gui.main_window import MainWindow
 from gworker_janitor.gui.theme import build_minimal_stylesheet, is_dark_palette
+from gworker_janitor.gui.workers import wait_for_detached_workers
 
 
 def _find_icon() -> QIcon:
@@ -37,6 +38,7 @@ def main() -> int:
 
     app.setStyleSheet(build_minimal_stylesheet(is_dark_palette(app.palette())))
 
+    app.aboutToQuit.connect(wait_for_detached_workers)
     win = MainWindow()
     win.show()
     return app.exec()
